@@ -1,3 +1,4 @@
+import LeanSVM.Verify.Arguments
 import LeanSVM.Compiler.CertifyDriver
 import LeanSVM.Verify.DslAuto
 import LeanSVM.Verify.TransactionKept
@@ -32,11 +33,14 @@ def transfer : BoundCpiSpecExt (Fin 7) UInt64 Unit :=
     (fun _ _ _ => BoundEntries.cons 2 true false (BoundEntries.cons 3 true false
       (BoundEntries.cons 4 false true BoundEntries.nil)))
 
+arguments AmountArgs where
+  amount : u64
+
 /-- Anyone pays in, from a token account that they sign for. -/
 @[inline] def deposit (_ : UInt64) : Handler 0 (Fin 7) 9 UInt64 Unit where
   targets := fun i => i.elim0
   specs   := [(0, cell), (1, cell), (2, {}), (3, {}), (4, { signer := true })]
-  read    := Query.arg 1
+  read    := AmountArgs.arg.amount
   compute := fun _ _ => Pure.pure ()
   fields  := fun i => i.elim0
   event   := fun amount slot _ => ⟨0, amount, slot, 0, 0⟩
@@ -54,7 +58,7 @@ def vaultAuthority : PdaCheck (Fin 7) where
   read    := do
     let who ← DslPubkeyQuery.readKey 6
     Query.check (who == owner) 1
-    Query.arg 1
+    AmountArgs.arg.amount
   compute := fun _ _ => Pure.pure ()
   fields  := fun i => i.elim0
   event   := fun amount slot _ => ⟨1, amount, slot, 0, 0⟩

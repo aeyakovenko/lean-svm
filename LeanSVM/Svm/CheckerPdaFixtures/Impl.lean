@@ -1,3 +1,4 @@
+import LeanSVM.Verify.Arguments
 import LeanSVM.Program
 
 /-!
@@ -22,11 +23,14 @@ def voteRecord : PdaCheck (Fin 3) where
   seed2   := .account 2
   account := 1
 
+arguments VoteArgs where
+  choice : u64 @ 0
+
 /-- Store the choice, and the bump that the search found. -/
 def castVote (bump : UInt8) : Handler 1 (Fin 3) 8 UInt64 Unit where
   targets := fun _ => 1
   specs   := [(1, { writable := true, owner := .program, minSize := 16 }), (2, { signer := true })]
-  read    := Query.arg 0
+  read    := VoteArgs.arg.choice
   compute := fun _ _ => Query.Scalar.pure ()
   fields  := fun _ choice _ _ => Writes.put 0 choice (Writes.put 8 bump.toUInt64 Writes.nil)
   event   := fun choice _ _ => ⟨1, choice, 0, 0, 0⟩
@@ -45,7 +49,7 @@ def openVote (check : DslPdaExt.PdaSigner (Fin 3)) (_now : UInt64) :
 def changeVote : Handler 1 (Fin 3) 8 UInt64 Unit where
   targets := fun _ => 1
   specs   := [(1, { writable := true, owner := .program, minSize := 16 }), (2, { signer := true })]
-  read    := Query.arg 0
+  read    := VoteArgs.arg.choice
   compute := fun _ _ => Query.Scalar.pure ()
   fields  := fun _ choice _ _ => Writes.put 0 choice Writes.nil
   event   := fun choice _ _ => ⟨2, choice, 0, 0, 0⟩

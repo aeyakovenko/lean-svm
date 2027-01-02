@@ -1,3 +1,4 @@
+import LeanSVM.Verify.Arguments
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.TransactionHandlerKept
 import LeanSVM.Verify.DslAuto
@@ -42,13 +43,16 @@ def mkAuthSpec (n : Nat) : AccountSpec (Fin n) where
 
 /-! ### 1. One written account, without and with the clock -/
 
+arguments DepositArgs where
+  amount : u64 @ 0
+
 def deposit1 (_ : UInt64) : Handler 1 (Fin 2) 8 (UInt64 × UInt64) UInt64 where
   targets := fun _ => 0
   specs := [(0, mkVaultSpec 2), (1, mkAuthSpec 2)]
   distinct := [(0, 1)]
   read := do
     let bal ← Query.word 0 8
-    let amt ← Query.arg 0
+    let amt ← DepositArgs.arg.amount
     return (bal, amt)
   compute := fun v _slot => do
     requirePos v.2 ERR_ZERO
@@ -91,7 +95,7 @@ def settle3 (_ : UInt64) : Handler 3 (Fin 4) 8 (UInt64 × UInt64 × UInt64 × UI
     let a0 ← Query.word 0 8
     let a1 ← Query.word 1 8
     let a2 ← Query.word 2 8
-    let amt ← Query.arg 0
+    let amt ← DepositArgs.arg.amount
     return (a0, a1, a2, amt)
   compute := fun r _slot => do
     let (a0, a1, a2, amt) := r
@@ -106,6 +110,10 @@ def settle3 (_ : UInt64) : Handler 3 (Fin 4) 8 (UInt64 × UInt64 × UInt64 × UI
     (fun _ slot o => Writes.put 8 o.2.2 (Writes.put 16 slot Writes.nil))
   event := fun _ slot o => ⟨4, o.1, o.2.1, o.2.2, slot⟩
 
+arguments FeeArgs where
+  notional : u64 @ 0
+  fee : u64
+
 def settle4 (_ : UInt64) : Handler 4 (Fin 5) 16
     (UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64)
     (UInt64 × UInt64 × UInt64 × UInt64) where
@@ -117,8 +125,8 @@ def settle4 (_ : UInt64) : Handler 4 (Fin 5) 16
     let cB ← Query.word 1 8
     let oi ← Query.word 2 8
     let fees ← Query.word 3 8
-    let notional ← Query.arg 0
-    let fee ← Query.arg 8
+    let notional ← FeeArgs.arg.notional
+    let fee ← FeeArgs.arg.fee
     return (cA, cB, oi, fees, notional, fee)
   compute := fun r _slot => do
     let (cA, cB, oi, fees, notional, fee) := r

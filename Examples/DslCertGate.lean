@@ -1,4 +1,5 @@
 import LeanSVM.Verify.DslLoop
+import LeanSVM.Verify.Arguments
 import LeanSVM.Verify.DslFeeds
 import LeanSVM.Verify.DslCpiBind
 import LeanSVM.Verify.DslIxSysvar
@@ -104,15 +105,19 @@ private def gateSplCall : SplTransferCall (Fin 7) (UInt64 × UInt64 × UInt64) (
   amount   := fun r _ => r.2.2
   decimals := fun _ => 6
 
+/-- This gate's data has no opcode of its own before the amount. -/
+arguments GateSplArgs where
+  amount : u64 @ 0
+
 /-- Two records and a `TransferChecked` that the user signed. -/
-@[inline] def gateSplHandler (now : UInt64) : Handler 2 (Fin 7) 8 (UInt64 × UInt64 × UInt64) (UInt64 × UInt64) where
+@[inline] def gateSplHandler (now : UInt64) : Handler 2 (Fin 7) GateSplArgs.len (UInt64 × UInt64 × UInt64) (UInt64 × UInt64) where
   targets  := vec2 0 1
   specs    := [(0, gateStateSpec), (1, gateStateSpec), (5, { signer := true })]
   distinct := [(0, 1)]
   read     := do
     let b0 ← Query.word 0 8
     let b1 ← Query.word 1 8
-    let amt ← Query.arg 0 (by decide)
+    let amt ← GateSplArgs.arg.amount
     return (b0, b1, amt)
   compute  := fun r _ => do
     let b0' ← DslArith.checkedSub r.1 r.2.2 Err.insufficientFunds

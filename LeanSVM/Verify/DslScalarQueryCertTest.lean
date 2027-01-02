@@ -1,3 +1,4 @@
+import LeanSVM.Verify.Arguments
 import LeanSVM.Verify.HandlerForm
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.DslBranch
@@ -55,6 +56,10 @@ def withdrawScalarCompute (cash locked reqAmt minReserve : UInt64) :
   let finalCash ← Scalar.sub cash' fee
   return (finalCash, fee)
 
+arguments SwapArgs where
+  reqAmt : u64 @ 0
+  minRes : u64 @ 8
+
 def shape1Handler (_ : UInt64) : Handler 1 (Fin 2) 16
     (UInt64 × UInt64 × UInt64 × UInt64) (UInt64 × UInt64) :=
   { targets := fun _ => 0
@@ -63,8 +68,8 @@ def shape1Handler (_ : UInt64) : Handler 1 (Fin 2) 16
     read := do
       let cash ← Query.word 0 8
       let locked ← Query.word 0 16
-      let reqAmt ← Query.arg 0
-      let minRes ← Query.arg 8
+      let reqAmt ← SwapArgs.arg.reqAmt
+      let minRes ← SwapArgs.arg.minRes
       return (cash, locked, reqAmt, minRes)
     compute := fun r _ => withdrawScalarCompute r.1 r.2.1 r.2.2.1 r.2.2.2
     fields := fun _ _ _ out => Writes.put 8 out.1 (Writes.put 24 out.2 Writes.nil)
@@ -100,6 +105,10 @@ def vaultScalarCompute (nav totalShares amt feeBps : UInt64) :
   let totalShares' ← Scalar.add totalShares shares
   return (nav', totalShares', shares)
 
+arguments FeeArgs where
+  amt : u64 @ 0
+  feeBps : u64 @ 8
+
 def shape2Handler (_ : UInt64) : Handler 1 (Fin 2) 16
     (UInt64 × UInt64 × UInt64 × UInt64) (UInt64 × UInt64 × UInt64) :=
   { targets := fun _ => 0
@@ -108,8 +117,8 @@ def shape2Handler (_ : UInt64) : Handler 1 (Fin 2) 16
     read := do
       let nav ← Query.word 0 8
       let shares ← Query.word 0 16
-      let amt ← Query.arg 0
-      let feeBps ← Query.arg 8
+      let amt ← FeeArgs.arg.amt
+      let feeBps ← FeeArgs.arg.feeBps
       return (nav, shares, amt, feeBps)
     compute := fun r _ => vaultScalarCompute r.1 r.2.1 r.2.2.1 r.2.2.2
     fields := fun _ _ _ out =>
@@ -147,6 +156,10 @@ def insuranceScalarCompute (pool debt claim cap : UInt64) :
   let pool' ← Scalar.sub pool payout
   return (pool', newDebt, payout)
 
+arguments ClaimArgs where
+  claim : u64 @ 0
+  cap : u64 @ 8
+
 def shape3Handler (_ : UInt64) : Handler 1 (Fin 2) 16
     (UInt64 × UInt64 × UInt64 × UInt64) (UInt64 × UInt64 × UInt64) :=
   { targets := fun _ => 0
@@ -155,8 +168,8 @@ def shape3Handler (_ : UInt64) : Handler 1 (Fin 2) 16
     read := do
       let pool ← Query.word 0 8
       let debt ← Query.word 0 16
-      let claim ← Query.arg 0
-      let cap ← Query.arg 8
+      let claim ← ClaimArgs.arg.claim
+      let cap ← ClaimArgs.arg.cap
       return (pool, debt, claim, cap)
     compute := fun r _ => insuranceScalarCompute r.1 r.2.1 r.2.2.1 r.2.2.2
     fields := fun _ _ _ out =>
@@ -171,6 +184,9 @@ theorem shape3Entry_eq (input : Ptr) :
   unfold shape3Entry
   exact verifiedBody_eq ..
 
+arguments MoveArgs where
+  argAmt : u64 @ 0
+
 /-- Shape 4: `Query.branch` over `Query.word` reads (no `Query.specialize`),
     reading different offsets/accounts in each branch and checking a guard in each arm. -/
 def shape4Handler (_ : UInt64) : Handler 1 (Fin 2) 8
@@ -180,7 +196,7 @@ def shape4Handler (_ : UInt64) : Handler 1 (Fin 2) 8
     distinct := [(0, 1)]
     read := do
       let mode ← Query.word 0 8
-      let argAmt ← Query.arg 0
+      let argAmt ← MoveArgs.arg.argAmt
       let base ← Query.branch (mode == 0)
         (do
           let v ← Query.word 0 16
@@ -223,13 +239,16 @@ def recordPlanCompute (bal amt tier : UInt64) : Scalar PlanOut := do
   let flag : UInt64 := if tier == 0 then 1 else 2
   return { nextBal := nextBal, fee := fee, flag := flag }
 
+arguments PlanArgs where
+  amt : u64 @ 0
+
 def shape5Handler (_ : UInt64) : Handler 1 (Fin 2) 8 (UInt64 × UInt64 × UInt64) PlanOut :=
   { targets := fun _ => 0
     specs := [(0, spec0), (1, spec1)]
     distinct := [(0, 1)]
     read := do
       let tier ← Query.word 0 8
-      let amt ← Query.arg 0
+      let amt ← PlanArgs.arg.amt
       let bal ← Query.branch (tier == 0)
         (do
           let b0 ← Query.word 0 16

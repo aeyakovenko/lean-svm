@@ -1,3 +1,4 @@
+import LeanSVM.Verify.Arguments
 import LeanSVM.Verify.DslPdaCanonicalTest
 
 /-!
@@ -19,11 +20,14 @@ open LeanSVM.Verify.ConstructiveChainAuto LeanSVM.Verify.TxForward TxCommitFrame
 open LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.DslPdaQuery LeanSVM.Verify.DslPdaExt
 open LeanSVM.Verify.DslEvent LeanSVM.Verify.VerifiedCpiHandler LeanSVM.Verify.DslPdaCanonicalTest
 
+arguments VoteArgs where
+  choice : u64 @ 0
+
 /-- Store a new choice. The bump in byte 8 stays. -/
 def changeVote (_ : UInt64) : Handler 1 (Fin 3) 8 UInt64 Unit where
   targets := fun _ => 1
   specs   := [(1, { writable := true, owner := .program, minSize := 16 }), (2, { signer := true })]
-  read    := Query.arg 0
+  read    := VoteArgs.arg.choice
   compute := fun _ _ => Query.Scalar.pure ()
   fields  := fun _ choice _ _ => Writes.put 0 choice Writes.nil
   event   := fun choice _ _ => ⟨2, choice, 0, 0, 0⟩

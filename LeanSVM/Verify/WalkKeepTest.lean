@@ -1,3 +1,4 @@
+import LeanSVM.Verify.Arguments
 import LeanSVM.Verify.HandlerClosesTest
 
 /-!
@@ -15,13 +16,16 @@ open LeanSVM LeanSVM.Input LeanSVM.Verify ConstructiveChainAuto TxForward
 open LeanSVM.Verify.Query LeanSVM.Verify.VerifiedCpiHandler LeanSVM.Verify.CallRecord
 open LeanSVM.Verify.DslMultiWrite LeanSVM.Verify.DslGenericEntry
 
+arguments AmountArgs where
+  amount : u64
+
 /-- Writes the slot into the second named account, read after the walk. The clock is read into a buffer. -/
 @[inline] def kept (now : UInt64) : Handler 1 (Fin 7) 9 UInt64 Unit where
   targets := fun _ => 6
   specs := [(5, { signer := true, writable := true }), (6, { writable := true, owner := .program, minSize := 8 })]
   distinct := []
   errAlias := Err.invalidAccountData
-  read := Query.arg 1
+  read := AmountArgs.arg.amount
   compute := fun _ _ => Pure.pure ()
   fields := fun _ _ _ _ => Writes.put 0 now Writes.nil
   event := fun a slot _ => ⟨7, a, slot, 0, 0⟩

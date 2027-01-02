@@ -1,3 +1,4 @@
+import LeanSVM.Verify.Arguments
 import LeanSVM.Verify.DslWritesExt
 import LeanSVM.Verify.HandlerForm
 import LeanSVM.Verify.DslAuto
@@ -40,13 +41,17 @@ def initSpec : AccountSpec (Fin 2) where
 def authSpec : AccountSpec (Fin 2) where
   signer := true
 
+arguments RecordArgs where
+  owner : pubkey @ 0
+  amount : u64
+
 def initRecordHandler (_ : UInt64) : Handler 1 (Fin 2) 40 (Pubkey × UInt64) (Pubkey × UInt32 × UInt32) where
   targets := fun _ => 0
   specs := [(0, initSpec), (1, authSpec)]
   distinct := []
   read := do
-    let pk ← DslPubkeyQuery.argPubkey 0
-    let arg ← Query.arg 32
+    let pk ← RecordArgs.arg.owner
+    let arg ← RecordArgs.arg.amount
     return (pk, arg)
   compute := fun v _ =>
     let lo : UInt32 := v.2.toUInt32
@@ -68,12 +73,15 @@ theorem initRecordEntry_eq :
     initRecordEntry = Handler.entry initRecordHandler noClock Err.invalidAccountData :=
   funext fun _ => verifiedBody_eq _ _
 
+arguments AmountArgs where
+  amount : u64 @ 0
+
 /-- Dedicated 0-heap certified handler exercising `Writes.putU32InWord` + `Writes.putU8sInWord`. -/
 def packedWriteHandler (_ : UInt64) : Handler 1 (Fin 2) 8 UInt64 (UInt32 × UInt32) where
   targets := fun _ => 0
   specs := [(0, initSpec), (1, authSpec)]
   distinct := []
-  read := Query.arg 0
+  read := AmountArgs.arg.amount
   compute := fun v _ => Scalar.pure (v.toUInt32, (v >>> 32).toUInt32)
   fields := fun _ _ _ res =>
     Writes.putU32InWord 32 res.1 res.2
@@ -85,7 +93,7 @@ def zeroWordsHandler (_ : UInt64) : Handler 1 (Fin 2) 8 UInt64 UInt64 where
   targets := fun _ => 0
   specs := [(0, { initSpec with minSize := 784 }), (1, authSpec)]
   distinct := []
-  read := Query.arg 0
+  read := AmountArgs.arg.amount
   compute := fun v _ => Scalar.pure v
   fields := fun _ _ _ v => Writes.putZeroWords 8 96 (Writes.put 776 v Writes.nil)
   event := fun _ slot v => ⟨2, v, slot, 0, 0⟩

@@ -1,3 +1,4 @@
+import LeanSVM.Verify.Arguments
 import LeanSVM.Verify.DslArithU128
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.HandlerForm
@@ -14,15 +15,20 @@ namespace LeanSVM.Verify.DslArithU128CertTest
 
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.DslArithU128
 
+arguments ProductArgs where
+  price : u64 @ 0
+  factor : u64
+  expo : u64
+
 /-- A price times a factor in 128 bits, divided, brought to six decimals, and multiplied again. -/
 def product (_now : UInt64) : Handler 1 (Fin 1) 24 (UInt64 × UInt64 × UInt32) UInt64 where
   targets := fun _ => 0
   specs := [(0, { writable := true, minSize := 48 })]
   errAlias := Err.invalidAccountData
   read := do
-    let price ← Query.arg 0
-    let factor ← Query.arg 8
-    let expo ← Query.arg 16
+    let price ← ProductArgs.arg.price
+    let factor ← ProductArgs.arg.factor
+    let expo ← ProductArgs.arg.expo
     return (price, factor, expo.toUInt32)
   compute r _ := do
     let hi ← Scalar.mulHi r.1 r.2.1
@@ -32,15 +38,20 @@ def product (_now : UInt64) : Handler 1 (Fin 1) 24 (UInt64 × UInt64 × UInt32) 
   fields _ _ _ res := Writes.put 40 res Writes.nil
   event _ _ res := ⟨1, res, 0, 0, 0⟩
 
+arguments ScaledArgs where
+  hi : u64 @ 0
+  lo : u64
+  expo : u64
+
 /-- A 128-bit number with a decimal exponent, brought to six decimals. -/
 def scaled (_now : UInt64) : Handler 1 (Fin 1) 24 (UInt64 × UInt64 × UInt32) UInt64 where
   targets := fun _ => 0
   specs := [(0, { writable := true, minSize := 48 })]
   errAlias := Err.invalidAccountData
   read := do
-    let hi ← Query.arg 0
-    let lo ← Query.arg 8
-    let expo ← Query.arg 16
+    let hi ← ScaledArgs.arg.hi
+    let lo ← ScaledArgs.arg.lo
+    let expo ← ScaledArgs.arg.expo
     return (hi, lo, expo.toUInt32)
   compute r _ := do
     let six ← Scalar.scaleU128ToE6 r.1 r.2.1 r.2.2 true

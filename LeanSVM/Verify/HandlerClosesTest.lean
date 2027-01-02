@@ -1,3 +1,4 @@
+import LeanSVM.Verify.Arguments
 import LeanSVM.Verify.HandlerCloses
 import LeanSVM.Verify.TransactionHandlerTransfer
 import LeanSVM.Verify.DslGenericEntry
@@ -22,13 +23,16 @@ def payOut : SplTransferCall (Fin 8) UInt64 Unit :=
   { tokProg := 4, src := 1, mint := 3, dst := 0, auth := .pda 2 0x746c7576 3 (fun _ => 254), amount := fun a _ => a,
     decimals := fun _ => 6, programs := .classic }
 
+arguments AmountArgs where
+  amount : u64
+
 @[inline] def take (now : UInt64) : Handler 2 (Fin 8) 9 UInt64 Unit where
   targets := fun i => if i = 0 then 6 else 7
   specs := [(5, { signer := true, writable := true }), (6, { writable := true, owner := .program, minSize := 8 }),
     (7, { writable := true, owner := .program, minSize := 8 })]
   distinct := [(6, 7)]
   errAlias := Err.invalidAccountData
-  read := Query.arg 1
+  read := AmountArgs.arg.amount
   compute := fun _ _ => Pure.pure ()
   fields := fun _ _ _ _ => Writes.put 0 now Writes.nil
   event := fun a slot _ => ⟨7, a, slot, 0, 0⟩

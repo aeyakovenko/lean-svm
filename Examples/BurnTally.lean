@@ -41,8 +41,11 @@ def burn : BoundCpiSpecExt (Fin Burn.count) (UInt64 × UInt64) UInt64 :=
     (fun _ _ _ => BoundEntries.cons Burn.source true false (BoundEntries.cons Burn.mint true false
       (BoundEntries.cons Burn.owner false true BoundEntries.nil)))
 
-/-- The instruction's data is the opcode and the amount. -/
-@[inline] def burnAndCount (_now : UInt64) : Handler 1 (Fin Burn.count) 9 (UInt64 × UInt64) UInt64 where
+/-- The instruction's data after the opcode. -/
+arguments BurnArgs where
+  amount : u64
+
+@[inline] def burnAndCount (_now : UInt64) : Handler 1 (Fin Burn.count) BurnArgs.len (UInt64 × UInt64) UInt64 where
   targets := fun _ => Burn.tally
   specs := [(Burn.tally, Tally.account { writable := true }), (Burn.source, { minSize := 64 })]
   errAlias := Err.invalidAccountData
@@ -56,7 +59,7 @@ def burn : BoundCpiSpecExt (Fin Burn.count) (UInt64 × UInt64) UInt64 :=
     check ((a ||| b ||| c ||| d) != 0) Err.illegalOwner
     check ((a ^^^ 0x6011348d72903300 ||| b ^^^ 0xdb00ffbf11c9bd79 ||| c ^^^ 0xa69cf7cccd2e4dd4 |||
       d ^^^ 0xe13800e1) != 0) Err.illegalOwner
-    let amount ← arg 1
+    let amount ← BurnArgs.arg.amount
     let burned ← Tally.q.burned Burn.tally
     Query.pure (amount, burned)
   compute := fun (amount, burned) _ => checkedAdd burned amount
@@ -80,14 +83,11 @@ def entry (input : Ptr) : SolanaM Unit :=
 
 /-! ## The promises -/
 
-svm_call Call accounts Burn entry entry opcode 1 records tally : Tally
-
-/-- How many tokens the instruction burns. -/
-def Call.amount (d : Call) : UInt64 := byteArrayReadU64 d.ix 1
+svm_call Call accounts Burn arguments BurnArgs entry entry opcode 1 records tally : Tally
 
 /-- What the instruction asks. The rest is asked by SPL Token (`SplBurn.BurnReady`). -/
 def Allowed (d : Call) : Prop :=
-  d.metas.length = Burn.count ∧ d.Distinct ∧ 9 ≤ d.ix.size ∧ d.tally.writable ∧
+  d.metas.length = Burn.count ∧ d.Distinct ∧ d.DataComplete ∧ d.tally.writable ∧
   IsRecord d.tally.old d.pid Tally.size Tally.marker ∧ d.tally.before.mint = d.mint.key ∧
   ¬ FreeToBurn (d.c.acctOrEmpty d.source.key) ∧
   d.tally.before.burned.toNat + d.amount.toNat < 2 ^ 64
@@ -172,7 +172,7 @@ theorem read_iff (d : Call) (now : UInt64) (v : UInt64 × UInt64) : (burnAndCoun
     congrArg Except.ok (decide_eq_true right)
   have checked (b : Bool) (err : UInt64) : (check (ι := Fin Burn.count) (l := 9) b err).eval d.inputs =
       if b then .ok () else .error err := rfl
-  have amount : (arg (ι := Fin Burn.count) (l := 9) 1).eval d.inputs = .ok d.amount := rfl
+  have amount : (BurnArgs.arg.amount (ι := Fin Burn.count) (l := 9)).eval d.inputs = .ok d.amount := rfl
   have burned : (Tally.q.burned (l := 9) Burn.tally).eval d.inputs = .ok d.tally.before.burned := rfl
   have pure_ : ∀ w : UInt64 × UInt64, (Query.pure (ι := Fin Burn.count) (l := 9) w).eval d.inputs = .ok w :=
     fun _ => rfl

@@ -1,3 +1,4 @@
+import LeanSVM.Verify.Arguments
 import LeanSVM.Compiler.Driver
 import LeanSVM.Svm.AccountsMacro
 import LeanSVM.Verify.DslGenericEntry
@@ -130,13 +131,16 @@ accounts Move := pool, book
   { writable := true, owner := .program, minSize := 48, exactSize := some 48,
     tag := some (0, 0x50534E49), errTag := badMagic }
 
+arguments IndexArgs where
+  idx : u64
+
 open Move in
 @[inline] def moveTyped (_now : UInt64) : Handler 2 (Fin 2) 9 (UInt8 × UInt64 × UInt64) UInt64 where
   targets := vec2 pool book
   specs := [(pool, Pool.account { writable := true }), (book, bookSpec)]
   distinct := [(pool, book)]
   read := do
-    let idx ← arg 1
+    let idx ← IndexArgs.arg.idx
     check (idx < 8) notPending
     let leg := 144 + 104 * idx
     check (← same (Leg.qAt.market book leg) (.account pool)) notOwner
@@ -156,7 +160,7 @@ open Move in
   specs := [(pool, poolSpecRaw), (book, bookSpec)]
   distinct := [(pool, book)]
   read := do
-    let idx ← arg 1
+    let idx ← IndexArgs.arg.idx
     check (idx < 8) notPending
     let leg := 144 + 104 * idx
     check (← same (.field book (leg + 16)) (.account pool)) notOwner
@@ -187,7 +191,7 @@ open Move in
 @[inline] def initTyped (_now : UInt64) : Handler 1 (Fin 2) 9 UInt64 Unit where
   targets := fun _ => pool
   specs := [(pool, emptyPool)]
-  read := arg 1
+  read := IndexArgs.arg.idx
   compute := fun _ _ => ⟨SolanaM.pure (), .ok (), fun _ => rfl⟩
   fields := fun _ n _ _ =>
     Pool.init { bump := 1, kind := 2, reserved := 0, total := n, admin := ⟨n, 0, 0, 0⟩ }
@@ -197,7 +201,7 @@ open Move in
 @[inline] def initRaw (_now : UInt64) : Handler 1 (Fin 2) 9 UInt64 Unit where
   targets := fun _ => pool
   specs := [(pool, emptyPool)]
-  read := arg 1
+  read := IndexArgs.arg.idx
   compute := fun _ _ => ⟨SolanaM.pure (), .ok (), fun _ => rfl⟩
   fields := fun _ n _ _ =>
     .put 0 ((0x50534E49 : UInt32).toUInt64 ||| (1 : UInt8).toUInt64 <<< 32 ||| (2 : UInt8).toUInt64 <<< 40 |||

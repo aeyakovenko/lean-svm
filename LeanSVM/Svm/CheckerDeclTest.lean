@@ -1,3 +1,4 @@
+import LeanSVM.Verify.Arguments
 import LeanSVM.Program
 import LeanSVM.Svm.Checker
 
@@ -38,13 +39,16 @@ def authSpec : AccountSpec (Fin 2) where
   signer := true
   errSigner := Err.missingRequiredSignature
 
+arguments DepositArgs where
+  amount : u64 @ 0
+
 def depositHandler : Handler 1 (Fin 2) 8 (UInt64 × UInt64) UInt64 where
   targets := fun _ => 0
   specs := [(0, vaultSpec), (1, authSpec)]
   distinct := [(0, 1)]
   read := do
     let bal ← Query.word 0 8
-    let amt ← Query.arg 0
+    let amt ← DepositArgs.arg.amount
     return (bal, amt)
   compute := fun v _slot => do
     requirePos v.2 Err.invalidInstructionData
@@ -150,13 +154,18 @@ namespace PrimProg
 
 namespace Impl
 
+arguments PrimArgs where
+  price : u64 @ 0
+  mult : u64
+  expo : u64
+
 def primHandler : Handler 1 (Fin 2) 24 (UInt64 × UInt64 × UInt32) UInt64 where
   targets := fun _ => 0
   specs := [(0, { writable := true, minSize := 48 }), (1, { minSize := 48 })]
   read := do
-    let price ← Query.arg 0
-    let mult ← Query.arg 8
-    let expo ← Query.arg 16
+    let price ← PrimArgs.arg.price
+    let mult ← PrimArgs.arg.mult
+    let expo ← PrimArgs.arg.expo
     return (price, mult, expo.toUInt32)
   compute r _slot := do
     let hi ← Query.Scalar.mulHi r.1 r.2.1

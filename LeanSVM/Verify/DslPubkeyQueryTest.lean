@@ -1,3 +1,4 @@
+import LeanSVM.Verify.Arguments
 import LeanSVM.Verify.DslPubkeyQuery
 import LeanSVM.Verify.HandlerForm
 import LeanSVM.Verify.DslAuto
@@ -45,13 +46,16 @@ def signerSpec : AccountSpec (Fin 2) where
 
 /-! ### 1. `initAdminHandler`: `requirePubkeyFieldIsZero` + `argPubkey` + `putPubkey` -/
 
+arguments AdminArgs where
+  admin : pubkey @ 0
+
 def initAdminHandler (_ : UInt64) : Handler 1 (Fin 2) 32 Pubkey Pubkey where
   targets := fun _ => 0
   specs := [(0, adminAcctSpec), (1, signerSpec)]
   distinct := [(0, 1)]
   read := do
     requirePubkeyFieldIsZero 0 8 ERR_ALREADY_INIT
-    argPubkey 0
+    AdminArgs.arg.admin
   compute := fun pk _ => do
     Scalar.require ((pk.w0 ||| pk.w1 ||| pk.w2 ||| pk.w3) != 0) ERR_ZERO_NEW_ADMIN
     return pk
@@ -74,6 +78,9 @@ theorem initAdminHandler_safe (now : UInt64) : (initAdminHandler now).toUpdateN.
 
 /-! ### 2. `updateCfgHandler`: `requirePubkeyFieldEqConst` + `requireKeyEqConst` + `pubkeyField` -/
 
+arguments CfgArgs where
+  value : u64 @ 0
+
 def updateCfgHandler (_ : UInt64) : Handler 1 (Fin 2) 8 (Pubkey × UInt64) UInt64 where
   targets := fun _ => 0
   specs := [(0, adminAcctSpec), (1, signerSpec)]
@@ -82,7 +89,7 @@ def updateCfgHandler (_ : UInt64) : Handler 1 (Fin 2) 8 (Pubkey × UInt64) UInt6
     requirePubkeyFieldEqConst 0 8 EXPECTED_ADMIN ERR_BAD_ADMIN
     requireKeyEqConst (.account 1) EXPECTED_ADMIN ERR_BAD_SIGNER
     let pk ← pubkeyField 0 8
-    let val ← Query.arg 0
+    let val ← CfgArgs.arg.value
     return (pk, val)
   compute := fun v _ => Scalar.pure v.2
   fields := fun _ _ _ val => Writes.put 40 val Writes.nil

@@ -1,3 +1,4 @@
+import LeanSVM.Verify.Arguments
 import LeanSVM.Verify.HandlerForm
 import LeanSVM.Verify.VerifiedCpiHandler
 
@@ -23,10 +24,13 @@ def transfer : SplTransferCall (Fin 5) UInt64 Unit where
   amount := fun amount _ => amount
   decimals := fun _ => 6
 
+arguments SendArgs where
+  amount : u64 @ 0
+
 @[inline] def checked (_now : UInt64) : Handler 0 (Fin 5) 8 UInt64 Unit where
   targets := fun i => i.elim0
   specs := [(4, { signer := true })]
-  read := Query.arg 0
+  read := SendArgs.arg.amount
   compute := fun _ _ => Pure.pure ()
   fields := fun i => i.elim0
   event := fun amount _ _ => ⟨1, amount, 0, 0, 0⟩

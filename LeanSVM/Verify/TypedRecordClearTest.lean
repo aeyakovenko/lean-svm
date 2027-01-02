@@ -1,3 +1,4 @@
+import LeanSVM.Verify.Arguments
 import LeanSVM.Compiler.Driver
 import LeanSVM.Svm.AccountsMacro
 import LeanSVM.Verify.DslGenericEntry
@@ -84,6 +85,9 @@ structure New where
     let lockedTotal ← checkedSub o.lockedTotal o.locked
     return ⟨oi, total, openLegs, capital, lockedTotal⟩
 
+arguments CountArgs where
+  n : u64
+
 open Clear in
 @[inline] def typed (_now : UInt64) : Handler 2 (Fin 2) 9 (Place × Old) New where
   targets := vec2 market portfolio
@@ -93,7 +97,7 @@ open Clear in
   errAlias := wrongState
   read := do
     check ((← Market.q.status market) == 1) wrongState
-    let n ← arg 1
+    let n ← CountArgs.arg.n
     check (n < 8) wrongState
     let leg := 24 + 80 * n
     check (← same (Leg.qAt.market portfolio leg) (.account market)) wrongMarket
@@ -134,7 +138,7 @@ open Clear in
   errAlias := wrongState
   read := do
     check ((← byte market 4) == 1) wrongState
-    let n ← arg 1
+    let n ← CountArgs.arg.n
     check (n < 8) wrongState
     let leg := 24 + 80 * n
     check (← same (.field portfolio (leg + 16)) (.account market)) wrongMarket

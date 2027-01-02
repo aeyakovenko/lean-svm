@@ -1,3 +1,4 @@
+import LeanSVM.Verify.Arguments
 import LeanSVM.Verify.SignedClosesForm
 import LeanSVM.Verify.TransactionHandlerSigned
 import LeanSVM.Compiler.CertifyDriver
@@ -27,12 +28,15 @@ def forward : BoundCpiSpecExt (Fin 4) UInt64 Unit :=
       (fun _ _ _ => BoundEntries.cons 1 false true (BoundEntries.cons 3 false false BoundEntries.nil))
     with passed := some 16 }
 
+arguments RecordArgs where
+  amount : u64 @ 0
+
 /-- Write the amount into the record. -/
 @[inline] def record (_now : UInt64) : VerifiedHandlerN 1 (Fin 4) 8 UInt64 Unit where
   targets := fun _ => 0
   specs := [(0, { writable := true, owner := .program, minSize := 32 })]
   errAlias := Err.invalidAccountData
-  read := Query.arg 0
+  read := RecordArgs.arg.amount
   compute := fun _ _ => Pure.pure ()
   fields := fun _ amount _ _ => Writes.put 0 amount Writes.nil
   event := fun _ _ _ => ⟨1, 0, 0, 0, 0⟩

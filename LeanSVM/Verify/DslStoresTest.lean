@@ -1,3 +1,4 @@
+import LeanSVM.Verify.Arguments
 import LeanSVM.Verify.TransactionHandler
 import LeanSVM.Compiler.CertifyDriver
 
@@ -12,11 +13,14 @@ set_option autoImplicit false
 namespace LeanSVM.Verify.DslStoresTest
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query
 
+arguments AmountArgs where
+  amount : u64 @ 0
+
 @[inline] def eight (_now : UInt64) : Handler 1 (Fin 1) 8 UInt64 Unit where
   targets := fun _ => 0
   specs := [(0, { writable := true, owner := .program, minSize := 64 })]
   errAlias := Err.invalidAccountData
-  read := Query.arg 0
+  read := AmountArgs.arg.amount
   compute := fun _ _ => return ()
   fields := fun _ v _ _ =>
     Writes.nil |>.put 0 v |>.put 8 v |>.put 16 v |>.put 24 v |>.put 32 v |>.put 40 v |>.put 48 v |>.put 56 v
@@ -32,7 +36,7 @@ def eightNoClock (input : Ptr) : SolanaM Unit := do
   targets := fun _ => 0
   specs := [(0, { writable := true, owner := .program, minSize := 272 })]
   errAlias := Err.invalidAccountData
-  read := Query.arg 0
+  read := AmountArgs.arg.amount
   compute := fun _ _ => return ()
   fields := fun _ v _ _ =>
     Writes.nil |>.put 0 v |>.put 8 v |>.put 16 v |>.put 24 v |>.put 32 v |>.put 40 v |>.put 48 v |>.put 56 v
@@ -52,7 +56,7 @@ def manyNoClock (input : Ptr) : SolanaM Unit := do
   targets := fun _ => 0
   specs := [(0, { writable := true, owner := .program, minSize := 64 })]
   errAlias := Err.invalidAccountData
-  read := Query.arg 0
+  read := AmountArgs.arg.amount
   compute := fun _ _ => return ()
   fields := fun _ v _ _ =>
     Writes.nil |>.put 0 v |>.put 8 v |>.put 16 v |>.put 24 v |>.put 32 v |>.put 40 v |>.put 48 v |>.put 56 v

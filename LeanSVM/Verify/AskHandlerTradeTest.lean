@@ -1,3 +1,4 @@
+import LeanSVM.Verify.Arguments
 import LeanSVM.Verify.AskHandlerForm
 import LeanSVM.Verify.QueryTrailing
 import LeanSVM.Verify.DslArith
@@ -23,6 +24,9 @@ structure Read where
   openInterest : UInt64
   seq : UInt64
 
+arguments TradeArgs where
+  maxSize : u64 @ 0
+
 /-- Account 0, the portfolio: matcher program (0), key of market A (32), key of market B (64), position in A (96),
 position in B (104), capital (112), request number (120). Account 1, market A: mark price (8), open interest (16).
 Account 2: the matcher's account with the answer: request number (0), price (8), size (16). Account 3: the matcher
@@ -35,7 +39,7 @@ program. Passed: market B. -/
   distinct := [(0, 1)]
   read := do
     Query.check (← Query.same (.field 0 32) (.account 1)) Err.invalidAccountData
-    let maxSize ← Query.arg 0
+    let maxSize ← TradeArgs.arg.maxSize
     let mark ← Query.word 1 8
     let openInterest ← Query.word 1 16
     let position ← Query.word 0 96

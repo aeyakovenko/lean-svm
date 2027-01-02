@@ -1,4 +1,5 @@
 import LeanSVM.Program
+import LeanSVM.Verify.Arguments
 
 /-!
 # LeanSVM.Svm.CheckerPromiseFixtures.Impl
@@ -21,5 +22,9 @@ def Mark.readBytes (data : ByteArray) : Mark := ⟨byteArrayReadU64 data 0⟩
 accounts Stamp := record, owner
 
 accounts Pay := receiver, vault, authority, mint, tokProg, owner, record
+
+/-- The data of `Pay`, after the opcode. -/
+arguments PayArgs where
+  amount : u64
 
 end LeanSVM.Svm.CheckerPromiseFixtures.Impl

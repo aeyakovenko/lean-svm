@@ -1,3 +1,4 @@
+import LeanSVM.Verify.Arguments
 import LeanSVM.Verify.DslSubWordAndSize
 import LeanSVM.Verify.HandlerForm
 import LeanSVM.Verify.DslAuto
@@ -43,12 +44,15 @@ def cfgExactSpec : AccountSpec (Fin 2) :=
 def authSpec : AccountSpec (Fin 2) where
   signer := true
 
+arguments AmountArgs where
+  amount : u64 @ 0
+
 /-- Item `#20` handler: rejects both undersize and oversize accounts in slot 0 with exact `701`. -/
 def exactCfgHandler (_ : UInt64) : Handler 1 (Fin 2) 8 UInt64 UInt64 where
   targets := fun _ => 0
   specs := [(0, cfgExactSpec), (1, authSpec)]
   distinct := []
-  read := Query.arg 0
+  read := AmountArgs.arg.amount
   compute := fun v _ => Scalar.pure v
   fields := fun _ _ slot v => Writes.put 8 v (Writes.put 16 slot Writes.nil)
   event := fun v slot _ => ⟨1, v, slot, 0, 0⟩
@@ -129,7 +133,7 @@ def flagHandler (_ : UInt64) : Handler 1 (Fin 2) 8 (UInt64 × UInt64 × UInt64) 
   read := do
     let w0 ← Query.word 0 0
     let w1 ← Query.word 0 8
-    let arg ← Query.arg 0
+    let arg ← AmountArgs.arg.amount
     return (w0, w1, arg)
   compute := fun v _ =>
     let flag : UInt8 := v.2.2.toUInt8

@@ -1,3 +1,4 @@
+import LeanSVM.Verify.Arguments
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.HandlerForm
 import LeanSVM.Svm.WitnessKit
@@ -24,13 +25,16 @@ def vaultSpec : AccountSpec (Fin 2) where
 def authSpec : AccountSpec (Fin 2) where
   signer := true
 
+arguments DepositArgs where
+  amount : u64 @ 0
+
 def deposit (_ : UInt64) : Handler 1 (Fin 2) 8 (UInt64 × UInt64) UInt64 where
   targets  := fun _ => 0
   specs    := [(0, vaultSpec), (1, authSpec)]
   distinct := [(0, 1)]
   read     := do
     let bal ← Query.word 0 8
-    let amt ← Query.arg 0
+    let amt ← DepositArgs.arg.amount
     return (bal, amt)
   compute  := fun v _slot => Scalar.add v.1 v.2
   fields   := fun _ _ _ newBal => Writes.put 8 newBal Writes.nil
