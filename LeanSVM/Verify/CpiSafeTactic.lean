@@ -210,11 +210,12 @@ private def handlerEntry (goal : MVarId) (h : Expr) (names : List Name) (tactic 
     afterPremise (nameOf h) aft
   | left => throwError "certify: `{nameOf h}`: the entry theorem left {left.length} goals:{goalsToMessageData left}"
 
-/-- `gate` for the two kinds of address check, and the check itself. -/
+/-- `gate` for the kinds of address check, and the check itself. -/
 private def gateSafe : TacticM (TSyntax `tactic) :=
   `(tactic| first
     | exact LeanSVM.Verify.CpiSafePda.gateSafe_check _
-    | exact LeanSVM.Verify.CpiSafePda.gateSafe_storedBump _ _ _)
+    | exact LeanSVM.Verify.CpiSafePda.gateSafe_storedBump _ _ _
+    | exact LeanSVM.Verify.CpiSafePda.gateSafe_also _ _ _ _)
 
 /-- An entry from a handler and the call it signs: `safe` and `bounded` are asked of the handler, `sized` of the
 call. -/

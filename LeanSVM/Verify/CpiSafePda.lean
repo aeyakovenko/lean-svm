@@ -2,13 +2,15 @@ import LeanSVM.Verify.CpiSafeEntry
 import LeanSVM.Verify.CpiSafeRaw
 import LeanSVM.Verify.SignedClosesForm
 import LeanSVM.Verify.DslPdaStoredBump
+import LeanSVM.Verify.DslPdaAlso
 import LeanSVM.Verify.DslPdaGivenBump
 
 /-!
 # A signed entry runs the same under the guard (`lean-svm#173`)
 
 The steps between the parse of the accounts and the handler: the check of the address (`PdaCheck`, or with a stored
-bump) and the clock. None of them looks at the CPI handler, and the handler then starts with the accounts of the input.
+bump, or two of them) and the clock. None of them looks at the CPI handler, and the handler then starts with the
+accounts of the input.
 `entryPda_runsSame` and `bound_entryPda_runsSame` are `Handler.entryPda`, `signedEntry_runsSame`,
 `signedEntryWith_runsSame` and `signedClosesEntry_runsSame` the forms that declare their call next to the handler; a
 creation (`CpiSafeCreate`) starts in the same way.
@@ -422,6 +424,29 @@ theorem gateSafe_storedBump {n : Nat} (chk : PdaCheck (Fin n)) (holder : Fin n) 
     exact ⟨⟨⟨key_above at_ below _ prog, item_above at_ below _ one, item_above at_ below _ two,
       item_above at_ below _ three, byte⟩, account.1, account.2⟩,
       key_above at_ below (.owner holder) trivial, key_above at_ below .program trivial⟩
+
+theorem gateSafe_also {n : Nat} (chk other : PdaCheck (Fin n)) (apart : chk.account ≠ other.account)
+    (err : other.err = chk.err) : GateSafe (chk.also other apart err) := by
+  refine ⟨fun p => ?_, fun specs ixLen s at_ bounded sp below =>
+    ⟨(gateSafe_check chk).above specs ixLen s at_ bounded.1 sp below,
+      (gateSafe_check other).above specs ixLen s at_ bounded.2 sp below⟩,
+    fun specs ixLen s at_ bounded => (gateSafe_check chk).seedsAbove specs ixLen s at_ bounded.1⟩
+  have search : ∀ (c : PdaCheck (Fin n)) (buf : Ptr), CpiSafeBound.Quiet (c.searchAt p buf) := fun c buf => by
+    unfold PdaCheck.searchAt PdaSeeds.writeTableAt
+    have s64 := storeU64_quiet
+    refine CpiSafeBound.Quiet.bind ?_ fun _ => (find_quiet _ _ _ _ _).bind fun _ =>
+      (pubkeyEq_quiet _ _).bind fun _ => Quiet.pure _
+    exact (s64 _ _ _).bind fun _ => (s64 _ _ _).bind fun _ => (s64 _ _ _).bind fun _ => (s64 _ _ _).bind fun _ =>
+      (s64 _ _ _).bind fun _ => (s64 _ _ _).bind fun _ => (s64 _ _ _).bind fun _ => (s64 _ _ _).bind fun _ =>
+      (s64 _ _ _).bind fun _ => (s64 _ _ _).bind fun _ => (storeU32_quiet _ _ _).bind fun _ =>
+      (storeU8_quiet _ _ _).bind fun _ => (s64 _ _ _).bind fun _ => (s64 _ _ _).bind fun _ => s64 _ _ _
+  change CpiSafeBound.Quiet (chk.runAlso other p)
+  unfold PdaCheck.runAlso
+  refine (seedsFit_quiet _ _ _).bind fun _ => (seedsFit_quiet _ _ _).bind fun _ => (stackAlloc_quiet _).bind fun _ =>
+    (search _ _).bind fun _ => CpiSafeBound.Quiet.bind ?_ fun _ => (search _ _).bind fun _ =>
+    (require_quiet _ _).bind fun _ => (require_quiet _ _).bind fun _ => (require_quiet _ _).bind fun _ =>
+    (require_quiet _ _).bind fun _ => Quiet.pure _
+  exact fun _ _ _ => rfl
 
 /-! ## Behind the check -/
 

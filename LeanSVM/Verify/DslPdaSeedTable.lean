@@ -236,10 +236,12 @@ def SeedEntryAbove (mem : UInt64 → UInt8) (base : UInt64) (lo i : Nat) : Prop 
     (lo ≤ (memReadU64 mem entry).toNat ∧
       (memReadU64 mem entry).toNat + (memReadU64 mem (entry + 8)).toNat ≤ 2 ^ 64)
 
-/-- The state after `PdaSeeds.writeTable`, for any bump entry. -/
-theorem PdaSeeds.writeTable_exec {ι : Type} {l : Nat} (seeds : PdaSeeds ι) (bumpPtr : Ptr → Ptr) (bumpVal : UInt8)
-    {x : Query.Inputs ι} {p : Query.Cursor ι} {s : SvmState}
-    (hDec : Query.Decodes l x p s) (hFits : seeds.fits x)
+/-- The state after `PdaSeeds.writeTable`, for any bump entry. The accounts are read at `s₀`, and `s` differs from it
+    only below its stack pointer: an earlier check leaves such a state. -/
+theorem PdaSeeds.writeTable_exec_from {ι : Type} {l : Nat} (seeds : PdaSeeds ι) (bumpPtr : Ptr → Ptr)
+    (bumpVal : UInt8) {x : Query.Inputs ι} {p : Query.Cursor ι} {s₀ s : SvmState}
+    (hDec : Query.Decodes l x p s₀) (hKept : ∀ a : Ptr, s.stackSp.toNat ≤ a.toNat → s.mem a = s₀.mem a)
+    (hFits : seeds.fits x)
     (hRoom : STACK_MEM_LO.toNat + 144 ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hPtrs : seeds.ptrsAbove p s.stackSp) :
     let buf := s.stackSp - 144
@@ -314,6 +316,8 @@ theorem PdaSeeds.writeTable_exec {ι : Type} {l : Nat} (seeds : PdaSeeds ι) (bu
     have hm3 : sTab.mem a = s.mem a := by
       rw [hsTab, writeU64Table_out buf 0 descs sA a hNWTab hOutT, hsA]
     exact hm0.trans (hm1.trans (hm2.trans hm3))
+  have hPreRead : ∀ a : Ptr, s.stackSp.toNat ≤ a.toNat → sPre.mem a = s₀.mem a := fun a ha =>
+    (hPreAbove a ha).trans (hKept a ha)
   have hPreDesc : ∀ (i : Nat) (hi : i < 10),
       memReadU64 sPre.mem (buf + UInt64.ofNat (8 * i)) = descs[i] := fun i hi => by
     rw [memReadU64_eq_readU64]
@@ -358,7 +362,7 @@ theorem PdaSeeds.writeTable_exec {ι : Type} {l : Nat} (seeds : PdaSeeds ι) (bu
       refine ⟨by simp [PdaSeedItem.pair, MAX_PDA_SEED_LEN, hkNe0], ?_⟩
       change memReadBytes sPre.mem (k.ptr p) 32 = pubkeyToBytes (k.get x)
       rw [memReadBytes_32_eq_pubkeyToBytes,
-        readPubkey_congr hP.2 fun a ha1 _ => hPreAbove a (Nat.le_trans hP.1 ha1), hDec.key k hF]
+        readPubkey_congr hP.2 fun a ha1 _ => hPreRead a (Nat.le_trans hP.1 ha1), hDec.key k hF]
     | u64Ix off =>
       have hLo := hP.1
       have hNe0 : p.ix.ptr + off ≠ 0 := ne_of_toNat_ne (by omega)
@@ -372,7 +376,7 @@ theorem PdaSeeds.writeTable_exec {ι : Type} {l : Nat} (seeds : PdaSeeds ι) (bu
       refine ⟨by simp [PdaSeedItem.pair, MAX_PDA_SEED_LEN, hNe0], ?_⟩
       change memReadBytes sPre.mem (p.ix.ptr + off) 8 = u64ToLeBytes (byteArrayReadU64 x.ix off.toNat)
       rw [memReadBytes_8_eq_u64ToLeBytes, memReadU64_eq_readU64,
-        readU64_congr hP.2 fun a ha1 _ => hPreAbove a (Nat.le_trans hP.1 ha1), hLoad.1]
+        readU64_congr hP.2 fun a ha1 _ => hPreRead a (Nat.le_trans hP.1 ha1), hLoad.1]
     | u64Field i off =>
       have hLo := hP.1
       have hNe0 : AccountView.dataPtr (p.slot i) + off ≠ 0 := ne_of_toNat_ne (by omega)
@@ -382,7 +386,7 @@ theorem PdaSeeds.writeTable_exec {ι : Type} {l : Nat} (seeds : PdaSeeds ι) (bu
       change memReadBytes sPre.mem (AccountView.dataPtr (p.slot i) + off) 8 =
         u64ToLeBytes (byteArrayReadU64 (x.acct i).data off.toNat)
       rw [memReadBytes_8_eq_u64ToLeBytes, memReadU64_eq_readU64,
-        readU64_congr hP.2 fun a ha1 _ => hPreAbove a (Nat.le_trans hP.1 ha1), hLoad.1]
+        readU64_congr hP.2 fun a ha1 _ => hPreRead a (Nat.le_trans hP.1 ha1), hLoad.1]
     | u64Const v =>
       refine ⟨by simp [PdaSeedItem.pair, MAX_PDA_SEED_LEN, hCNe0], ?_⟩
       change memReadBytes sPre.mem cSlot 8 = u64ToLeBytes v
@@ -419,7 +423,7 @@ theorem PdaSeeds.writeTable_exec {ι : Type} {l : Nat} (seeds : PdaSeeds ι) (bu
       List.append_nil, List.append_assoc, PdaSeeds.flatBytes]
   have hProgBytes : sPre.readBytes (seeds.prog.ptr p) 32 = pubkeyToBytes (seeds.prog.get x) := by
     rw [SvmState.readBytes_eq_memReadBytes, memReadBytes_32_eq_pubkeyToBytes,
-      readPubkey_congr hPtrs.1.2 fun a ha1 _ => hPreAbove a (Nat.le_trans hPtrs.1.1 ha1),
+      readPubkey_congr hPtrs.1.2 fun a ha1 _ => hPreRead a (Nat.le_trans hPtrs.1.1 ha1),
       hDec.key seeds.prog hFits.1]
   have hItemAbove : ∀ (item : PdaSeedItem ι) (cSlot : Ptr), item.ptrAbove p s.stackSp →
       buf.toNat ≤ cSlot.toNat → cSlot.toNat + 8 ≤ 2 ^ 64 →
@@ -463,6 +467,22 @@ theorem PdaSeeds.writeTable_exec {ι : Type} {l : Nat} (seeds : PdaSeeds ι) (bu
   simp only [Bind.bind, SolanaM.bind, hAlloc, storeU64, storeU32, storeU8, rawStoreU64, rawStoreU32, rawStoreU8]
   rw [hsPre, hsBmp, hsTag, hsTab]
   rfl
+
+/-- `writeTable_exec_from` in the state where the accounts are read. -/
+theorem PdaSeeds.writeTable_exec {ι : Type} {l : Nat} (seeds : PdaSeeds ι) (bumpPtr : Ptr → Ptr) (bumpVal : UInt8)
+    {x : Query.Inputs ι} {p : Query.Cursor ι} {s : SvmState}
+    (hDec : Query.Decodes l x p s) (hFits : seeds.fits x)
+    (hRoom : STACK_MEM_LO.toNat + 144 ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (hPtrs : seeds.ptrsAbove p s.stackSp) :
+    let buf := s.stackSp - 144
+    ∃ t : SvmState, seeds.writeTable p bumpPtr bumpVal s = .ok buf t ∧
+      SameMeta s t ∧ t.stackSp = buf ∧ (∀ a : Ptr, s.stackSp.toNat ≤ a.toNat → t.mem a = s.mem a) ∧
+      decodeSignerSeedGroup t.mem buf 4 = some (seeds.flatBytes x) ∧
+      memReadU64 t.mem (buf + 64) = bumpPtr buf ∧ memReadU64 t.mem (buf + 72) = 1 ∧
+      t.mem (buf + 116) = bumpVal ∧
+      t.readBytes (seeds.prog.ptr p) 32 = pubkeyToBytes (seeds.prog.get x) ∧
+      ∀ i < 4, SeedEntryAbove t.mem buf buf.toNat i :=
+  seeds.writeTable_exec_from bumpPtr bumpVal hDec (fun _ _ => rfl) hFits hRoom hPtrs
 
 end LeanSVM.Verify.DslPdaExt
 

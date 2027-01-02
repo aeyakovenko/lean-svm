@@ -18,9 +18,9 @@ open Lean LeanSVM.Svm.Checker
 
 /-- Not for programs: the audit refuses them, and a program uses the module named in the comment, if there is one. -/
 def internal : List String :=
-  [ -- The address checks: `DslPdaCanonical`, `DslPdaStoredBump`, `DslPdaSigner`.
+  [ -- The address checks: `DslPdaCanonical`, `DslPdaStoredBump`, `DslPdaAlso`, `DslPdaSigner`.
     "DslPdaExtSpec", "DslPdaExtCore", "DslPdaFind", "DslPdaGivenBump", "DslPdaSeedTable", "DslPdaSeedFrame",
-    "DslPdaSignerApart", "DslPdaSignerRun", "DslQuiet",
+    "DslPdaSignerApart", "DslPdaSignerRun", "DslPdaAlsoRun", "DslQuiet",
     -- Declared calls: `DslBoundCpiExt`.
     "DslBoundCpiSigner", "DslCpiRecord",
     -- Token transfers: `DslSplForward`.

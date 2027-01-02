@@ -19,8 +19,9 @@ open LeanSVM.Verify.DslBoundCpiExt LeanSVM.Verify.DslPdaExt
 that slot. The handler gets the signer of the check: `signer.bump` is the bump that the check found, to store it in a
 record, and `signer.write` signs a call for the address.
 
-`check` is a `PdaCheck` (the one address of the seeds, found by search) or `check.storedBump holder off` (a valid
-address for the seeds and the stored bump, without the search). The seeds must be for the running program (`_owned`).
+`check` is a `PdaCheck` (the one address of the seeds, found by search), `check.also other` (two such addresses, and the
+signer is for the first) or `check.storedBump holder off` (a valid address for the seeds and the stored bump, without
+the search). The seeds must be for the running program (`_owned`).
 Accounts after the `n` can only be read. What a successful instruction did: `Handler.ran_pda_no_call`, `ran_pda_call`.
 -/
 @[inline, dsl_unroll] def entryPda {k n : Nat} {len : UInt64} {α β : Type} (check : PdaGate (Fin n))

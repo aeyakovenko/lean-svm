@@ -105,6 +105,7 @@ def svmDeclSurfaceMods : List Name :=
     `LeanSVM.Verify.DslPdaGate,
     `LeanSVM.Verify.DslPdaCanonical,
     `LeanSVM.Verify.DslPdaStoredBump,
+    `LeanSVM.Verify.DslPdaAlso,
     `LeanSVM.Verify.DslPdaExt,
     `LeanSVM.Verify.DslPdaSigner,
     `LeanSVM.Verify.DslSplForwardCore,

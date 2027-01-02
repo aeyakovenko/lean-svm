@@ -243,6 +243,8 @@ import LeanSVM.Verify.DslPdaGivenBump
 import LeanSVM.Verify.DslPdaFind
 import LeanSVM.Verify.DslPdaCanonical
 import LeanSVM.Verify.DslPdaStoredBump
+import LeanSVM.Verify.DslPdaAlsoRun
+import LeanSVM.Verify.DslPdaAlso
 import LeanSVM.Verify.DslPdaExt
 import LeanSVM.Verify.DslPdaSigner
 import LeanSVM.Verify.DslPdaSignerRun

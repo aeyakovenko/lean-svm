@@ -5,6 +5,7 @@ import LeanSVM.Verify.HandlerClosesTest
 import LeanSVM.Verify.TransactionHandlerTransferTest
 import LeanSVM.Verify.HandlerReadsTest
 import LeanSVM.Verify.DslPdaStoredBumpTest
+import LeanSVM.Verify.DslPdaAlsoTest
 import LeanSVM.Verify.SignedEntryWithTest
 import LeanSVM.Verify.DslPassedTest
 import LeanSVM.Verify.PassedWalkTest
@@ -132,6 +133,10 @@ example : Clears TransactionHandlerSignedTest.startEpochEntry := by calls_clear
 example : Clears TransactionHandlerSignedTest.storedBumpEntry := by calls_clear
 example : Clears TransactionHandlerSignedTest.lastEpochEntry := by calls_clear
 example : Clears SignedEntryWithTest.storeBumpEntry := by calls_clear
+-- two addresses in front, in both orders, and with a close behind the call
+example : Clears DslPdaAlsoTest.payOutEntry := by calls_clear
+example : Clears DslPdaAlsoTest.marketSignsEntry := by calls_clear
+example : Clears DslPdaAlsoTest.lastPayOutEntry := by calls_clear
 
 /-- `sendRewards` with one byte less than its data in the buffer. -/
 def tightRewards : BoundCpiSpecExt (Fin 5) UInt64 Unit :=
