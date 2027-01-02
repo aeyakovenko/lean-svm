@@ -31,10 +31,10 @@ def decodeAllV3 (bytes : ByteArray) (slot rem : Nat) :
       let rest ← decodeAllV3 bytes (slot + adv) rem'
       pure ((slot, insn, adv) :: rest)
 
+/-- Only a store may name `r10` as its dst register: Solana's `check_registers` refuses it everywhere else,
+    also in a jump, which only reads it. -/
 def allowsDstR10 : V3Insn → Bool
-  | .core (.stx _ _ _ _) | .core (.stImm _ _ _ _)
-  | .core (.jccReg _ _ _ _) | .core (.jccImm _ _ _ _)
-  | .jmp32Reg _ _ _ _ | .jmp32Imm _ _ _ _ => true
+  | .core (.stx _ _ _ _) | .core (.stImm _ _ _ _) => true
   | _ => false
 
 def checkRawRegs (bytes : ByteArray) (slot : Nat) (insn : V3Insn) : Except VerifyError Unit :=
@@ -293,6 +293,15 @@ theorem witness_verify_empty_and_unaligned :
 theorem witness_verify_write_r10 :
     let b := rawWordBytes (alu64ImmOpc .mov) 10 0 0 5 ++ rawWordBytes 0x95 0 0 0 0
     verifyProgram b = .error (.cannotWriteR10 0) := by
+  decide +kernel
+
+/-- `r10` as the dst register: refused in each form of conditional jump, accepted in a store. -/
+theorem witness_verify_r10_dst :
+    let verdict (opc dst : UInt8) :=
+      verifyProgram (rawWordBytes opc dst 1 0 0 ++ rawWordBytes 0x95 0 0 0 0)
+    (∀ opc ∈ [jmp64RegOpc .eq, jmp64ImmOpc .eq, jmp32RegOpc .eq, jmp32ImmOpc .eq],
+      verdict opc 10 = .error (.cannotWriteR10 0) ∧ verdict opc 1 = .ok ()) ∧
+    ∀ opc ∈ [stxOpc .b8, stImmOpc .b8], verdict opc 10 = .ok () := by
   decide +kernel
 
 theorem witness_verify_invalid_reg :
