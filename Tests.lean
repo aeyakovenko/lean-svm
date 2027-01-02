@@ -67,6 +67,7 @@ import LeanSVM.Svm.CheckerCreateTest
 import LeanSVM.Svm.CheckerCreateRunTest
 import LeanSVM.Verify.ExampleHistoryTest
 import LeanSVM.Verify.PromiseWordsTest
+import LeanSVM.Verify.ArgumentsTest
 import LeanSVM.Svm.CheckerRecordTest
 import LeanSVM.Verify.PassedWalkTest
 import LeanSVM.Svm.CheckerWalkTest

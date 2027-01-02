@@ -1,4 +1,5 @@
 import LeanSVM.Svm.AccountsMacro
+import LeanSVM.Verify.Arguments
 import LeanSVM.Verify.PromiseWords
 
 /-!
@@ -18,6 +19,10 @@ abbrev Cancel.ExactlyThisManyAccounts : Prop := Attempt.Exactly dispatch 5 Impl.
 `AtLeastThisManyAccounts` says that no successful call is left out by the type: with fewer accounts it is refused.
 `ExactlyThisManyAccounts` says that also with more it is refused; a promise names the one that holds.
 
+With `arguments DepositArgs` after the accounts there is, for every field of that `arguments` declaration,
+`abbrev Deposit.amount (d : Deposit) := byteArrayReadU64 d.ix 1` (an array takes the index: `d.price i`), and
+`d.DataComplete` and `d.DataExact`: the data has at least, or exactly, the declared length.
+
 With `passed markets : Market` at the end there is also
 `abbrev Cancel.markets (d : Cancel) := d.passed Market.readBytes`, the accounts after the declared ones.
 
@@ -33,17 +38,18 @@ open LeanSVM
 namespace PromiseSyntax
 open Lean Elab Command
 
-syntax (name := svmCall) "svm_call " ident (ppSpace bracketedBinder)* &" accounts " ident &" entry " term:max
-  &" opcode " term:max (&" records " (ident " : " ident),+)? (&" passed " ident " : " ident)? : command
+syntax (name := svmCall) "svm_call " ident (ppSpace bracketedBinder)* &" accounts " ident
+  (&" arguments " ident)? &" entry " term:max &" opcode " term:max (&" records " (ident " : " ident),+)? (&" passed " ident " : " ident)? : command
 
 /-- Names that an account cannot have, since `d.name` already means something. -/
 private def taken : List Name :=
   [`c, `pid, `sg, `ix, `metas, `cpi, `linked, `returns, `enough, `fits, `opcode, `policy, `unlinked, `start, `ok,
-    `after, `calls, `account, `accountAt, `passed, `OnlyChanges, `Distinct, `refused, `AtLeast, `Exactly]
+    `after, `calls, `account, `accountAt, `passed, `OnlyChanges, `Distinct, `refused, `AtLeast, `Exactly,
+    `DataComplete, `DataExact, `AtLeastThisManyAccounts, `ExactlyThisManyAccounts]
 
 @[command_elab svmCall] def elabSvmCall : CommandElab := fun stx => do
-  let `(svmCall| svm_call $name:ident $binders* accounts $decl:ident entry $entry:term opcode $op:term
-      $[records $[$recs:ident : $types:ident],*]? $[passed $rest:ident : $restType:ident]?) := stx
+  let `(svmCall| svm_call $name:ident $binders* accounts $decl:ident $[arguments $layout:ident]? entry $entry:term
+      opcode $op:term $[records $[$recs:ident : $types:ident],*]? $[passed $rest:ident : $restType:ident]?) := stx
     | throwUnsupportedSyntax
   let table := Svm.AccountsMacro.accountsExt.getState (← getEnv)
   -- Look in the current namespace and the ones around it, then in the open ones.
@@ -53,12 +59,19 @@ private def taken : List Name :=
   let opened := (← getOpenDecls).filterMap fun
     | .simple ns _ => some ns
     | .explicit .. => none
-  let full ← match (outward (← getCurrNamespace)).map (· ++ decl.getId) |>.find? table.contains with
+  let namespaces := outward (← getCurrNamespace)
+  let find (kind : String) (id : Ident) (declared : Name → Bool) : CommandElabM Name := do
+    match namespaces.map (· ++ id.getId) |>.find? declared with
     | some full => pure full
-    | none => match (opened.map (· ++ decl.getId)).filter table.contains |>.eraseDups with
+    | none => match (opened.map (· ++ id.getId)).filter declared |>.eraseDups with
       | [full] => pure full
-      | hits => throwErrorAt decl "svm_call: no `accounts {decl.getId}` declaration, or more than one: {hits}"
+      | hits => throwErrorAt id "svm_call: no `{kind} {id.getId}` declaration, or more than one: {hits}"
+  let full ← find "accounts" decl table.contains
   let some names := table.find? full | unreachable!
+  let layouts := Svm.Arguments.layoutExt.getState (← getEnv)
+  let fields : Array Svm.Arguments.Field ← match layout with
+    | some id => pure ((layouts.find? (← find "arguments" id layouts.contains)).getD #[])
+    | none => pure #[]
   let recs : Array (TSyntax `ident) := recs.getD #[]
   let types : Array (TSyntax `ident) := types.getD #[]
   for r in recs do
@@ -90,6 +103,31 @@ private def taken : List Name :=
       throwErrorAt rest "svm_call: `{rest.getId}` already means something"
     let read := mkIdentFrom t (t.getId ++ `readBytes)
     gen `(command| abbrev $(under rest.getId):ident $implicit* (d : $attempt) := Attempt.passed d $read)
+  if let some layout := layout then
+    let data : TSyntax `term ← `($(mkCIdent ``Attempt.ix) d)
+    let mut readers : Array Name := #[]
+    for f in fields do
+      if taken.contains f.name || names.contains f.name || recs.any (·.getId == f.name) ||
+          rest.any (·.getId == f.name) then
+        throwErrorAt layout "svm_call: an argument cannot be called `{f.name}`: `d.{f.name}` already means something"
+      let read := mkCIdent <| match f.kind with
+        | .u8 => ``byteArrayRead
+        | .u64 => ``byteArrayReadU64
+        | .pubkey => ``byteArrayReadPubkey
+      let off : Term := quote f.off
+      if f.count == 0 then
+        gen `(command| abbrev $(under f.name):ident $implicit* (d : $attempt) := $read $data $off)
+      else
+        let width : Term := quote f.kind.width
+        gen `(command| abbrev $(under f.name):ident $implicit* (d : $attempt) (i : Nat) :=
+          $read $data ($off + $width * i))
+      readers := readers.push ((← getCurrNamespace) ++ name.getId ++ f.name)
+    let total : Term := quote (fields.foldl (fun m f => max m (f.off + f.bytes)) 0)
+    gen `(command| abbrev $(under `DataComplete):ident $implicit* (d : $attempt) : Prop := $total ≤ ($data).size)
+    gen `(command| abbrev $(under `DataExact):ident $implicit* (d : $attempt) : Prop := ($data).size = $total)
+    let call := (← getCurrNamespace) ++ name.getId
+    modifyEnv fun env => readers.foldl (fun env r => Svm.Arguments.madeExt.addEntry env (r, ()))
+      (Svm.Arguments.callExt.addEntry env (call, fields))
   for (sentence, word) in
       [(`AtLeastThisManyAccounts, ``Attempt.AtLeast), (`ExactlyThisManyAccounts, ``Attempt.Exactly)] do
     let body : TSyntax `term ← `($(mkCIdent word) $entry $op $count)
