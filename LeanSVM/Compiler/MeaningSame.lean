@@ -646,18 +646,30 @@ def wordIsNumber? (t : Expr) : Option (FVarId × Expr) := do
   guard (k.isAppOf ``OfNat.ofNat)
   some (x, k)
 
-/-- Closes `g` if one of the hypotheses is the opposite of another once the words that a hypothesis sets to a number are
-that number: the path cannot happen, and nothing on it has to be proved. With `new`, the hypothesis that has just come
-in, only the pairs that it can have made are looked at: those of the hypotheses that mention its word where it says that
-a word is a number, and else its own. -/
+/-- Closes `g` if, once the words that the hypotheses set to numbers are those numbers, one of the hypotheses is the
+opposite of another or is wrong by itself: the path cannot happen, and nothing on it has to be proved. A word has a
+number also by an equation with a word that has one. With `new`, the hypothesis that has just come in, only what it can
+have made is looked at: where it is an equation of words, the hypotheses that mention a word with a number, and else its
+own. -/
 def closeByNumbers (g : MVarId) (new : Option FVarId := none) : SameM Bool := g.withContext do
   let mut numbers : Std.HashMap FVarId (Expr × Expr) := {}
   let mut hyps : Array (Expr × Expr) := #[]
+  -- The equations of two words, with their proofs.
+  let mut links : Array (FVarId × FVarId × Expr) := #[]
   for d in ← getLCtx do
     if d.isImplementationDetail then continue
     let t ← instantiateMVars d.type
     hyps := hyps.push (t, d.toExpr)
     if let some (x, k) := wordIsNumber? t then numbers := numbers.insert x (k, d.toExpr)
+    else if let some (_, .fvar x, .fvar y) := t.eq? then links := links.push (x, y, d.toExpr)
+  repeat
+    let before := numbers.size
+    for (x, y, h) in links do
+      match numbers[x]?, numbers[y]? with
+      | none, some (k, hy) => numbers := numbers.insert x (k, ← mkEqTrans h hy)
+      | some (k, hx), none => numbers := numbers.insert y (k, ← mkEqTrans (← mkEqSymm h) hx)
+      | _, _ => pure ()
+    if numbers.size == before then break
   if numbers.isEmpty then return false
   let written (e : Expr) : Expr :=
     if e.hasAnyFVar numbers.contains then
@@ -666,20 +678,19 @@ def closeByNumbers (g : MVarId) (new : Option FVarId := none) : SameM Bool := g.
         | _ => none
     else e
   let opposite (t : Expr) : Expr := t.not?.getD (mkNot t)
+  -- The hypotheses that can be at fault.
+  let looked : Array (Expr × Expr) ← match new with
+    | none => pure hyps
+    | some new =>
+      let t ← instantiateMVars (← new.getType)
+      if (wordIsNumber? t).isSome || (t.eq?.any fun (_, a, b) => a.isFVar && b.isFVar) then
+        pure (hyps.filter fun (t, _) => t.hasAnyFVar numbers.contains)
+      else pure #[(t, .fvar new)]
   -- What a hypothesis would have to say, with that hypothesis.
   let mut wanted : Std.HashMap Expr (Expr × Expr) := {}
-  match new with
-  | none =>
-    for (t, h) in hyps do
-      if t.not?.isSome then wanted := wanted.insert (opposite (written t)) (t, h)
-  | some new =>
-    let t ← instantiateMVars (← new.getType)
-    match wordIsNumber? t with
-    | some (x, _) =>
-      for (t, h) in hyps do
-        if h.fvarId! != new && t.containsFVar x then wanted := wanted.insert (opposite (written t)) (t, h)
-    | none => wanted := wanted.insert (opposite (written t)) (t, .fvar new)
-  if wanted.isEmpty then return false
+  for (t, h) in looked do
+    if new.isNone && t.not?.isNone then continue
+    wanted := wanted.insert (opposite (written t)) (t, h)
   -- `c = written c`, one word after the other.
   let rewritten (c : Expr) : MetaM Expr := do
     let mut now := c
@@ -690,6 +701,30 @@ def closeByNumbers (g : MVarId) (new : Option FVarId := none) : SameM Bool := g.
       proof ← mkEqTrans proof (← mkCongrArg motive h)
       now := motive.bindingBody!.instantiate1 k
     return proof
+  -- A proof that rewrites a word on which another part of the condition depends is not type correct: without it the
+  -- path is walked like any other.
+  let ended (proof : MetaM Expr) : SameM Bool := do
+    let built : Option Expr ← try
+        let wrong ← proof
+        check wrong
+        pure (some wrong)
+      catch e =>
+        IO.eprintln s!"svm_same: a path was not ended by its numbers: {← e.toMessageData.toString}"
+        pure none
+    let some wrong := built | return false
+    learn wrong
+    g.assign (← mkFalseElim (← g.getType) wrong)
+    return true
+  -- Wrong by itself: a condition on numbers alone that does not hold.
+  for (t, h) in looked do
+    let c := written t
+    if c == t || c.hasFVar || c.hasExprMVar then continue
+    let some inst ← synthInstance? (mkApp (mkConst ``Decidable) c) | continue
+    unless (← withDefault <| whnf (mkApp2 (mkConst ``Decidable.decide) c inst)).isConstOf ``Bool.false do continue
+    if ← ended (do
+        let no := mkApp3 (mkConst ``of_decide_eq_false) c inst (← mkEqRefl (mkConst ``Bool.false))
+        return mkApp no (← mkEqMP (← rewritten t) h)) then return true
+  if wanted.isEmpty then return false
   for (t, h) in hyps do
     let some (t', h') := wanted[written t]? | continue
     -- The one of the two that says `not q`, and the one that says `q` in other words.
@@ -700,20 +735,9 @@ def closeByNumbers (g : MVarId) (new : Option FVarId := none) : SameM Bool := g.
       | none, some q' => if written q' == written t then some (h', q', h, t) else none
       | none, none => none
     let some (no, denied, yes, yesType) := found | continue
-    -- A proof that rewrites a word on which another part of the condition depends is not type correct: without it
-    -- the path is walked like any other.
-    let built : Option Expr ← try
+    if ← ended (do
         let here ← mkEqMP (← rewritten yesType) yes
-        let wrong := mkApp no (← mkEqMPR (← rewritten denied) here)
-        check wrong
-        pure (some wrong)
-      catch e =>
-        IO.eprintln s!"svm_same: a path was not ended by its numbers: {← e.toMessageData.toString}"
-        pure none
-    let some wrong := built | continue
-    learn wrong
-    g.assign (← mkFalseElim (← g.getType) wrong)
-    return true
+        return mkApp no (← mkEqMPR (← rewritten denied) here)) then return true
   return false
 
 /-- What is left of the limit that holds here, if there is one. -/
