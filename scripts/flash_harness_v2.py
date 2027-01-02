@@ -8,7 +8,7 @@ Subcommands:
         Emits a compact (<25 KB) markdown dossier containing:
         - Module DAG & downstream consumers
         - Exact signatures of all structures/defs/theorems in target files
-        - Downstream call sites of requested symbols across the repo
+        - Textual usages of requested symbols across Lean source files (not semantic references)
   build --repo DIR [--] <lake build args...>
         Runs `lake build --wfail <args...>` and filters out 95 KB of cached
         "Replayed ..." / "[Hygiene & Axiom Audit PASSED]" noise, printing ONLY:
@@ -24,6 +24,46 @@ DECL_RE = re.compile(
     r'def\s+|theorem\s+|lemma\s+|structure\s+|inductive\s+|class\s+|instance\s+)'
     r'([A-Za-z0-9_.\']+)'
 )
+
+def find_symbol_hits(repo, files, symbols):
+    """Find literal, case-sensitive symbol mentions in one source-tree pass.
+
+    Ignore hidden directories and generated build output. Retain at most 25
+    preview lines per symbol, but count every matching source line.
+    """
+    excluded = {(repo / f).resolve() for f in files}
+    hits = {sym: (0, []) for sym in symbols}
+    needles = {sym: sym.encode("utf-8") for sym in hits}
+    for root, dirs, names in os.walk(repo):
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d != "build")
+        for name in sorted(names):
+            if not name.endswith(".lean") or name.startswith("."):
+                continue
+            path = Path(root) / name
+            if path in excluded or (path.is_symlink() and path.resolve() in excluded):
+                continue
+            text = path.read_bytes()
+            rel = path.relative_to(repo).as_posix()
+            for sym, (count, preview) in hits.items():
+                start, number = 0, 1
+                while start < len(text):
+                    pos = text.find(needles[sym], start)
+                    if pos < 0:
+                        break
+                    number += text.count(b"\n", start, pos)
+                    end = text.find(b"\n", pos)
+                    if end < 0:
+                        end = len(text)
+                    if len(preview) < 25:
+                        beginning = max(start, text.rfind(b"\n", start, pos) + 1)
+                        line = text[beginning:end].decode("utf-8", errors="replace").rstrip("\r")
+                        preview.append(f"{rel}:{number}:{line}"[:140])
+                    count += 1
+                    # Count a line once even if it mentions this symbol repeatedly.
+                    start, number = end + 1, number + 1
+                hits[sym] = (count, preview)
+    return hits
+
 
 def cmd_pack(args):
     repo = Path(args.repo).resolve()
@@ -61,20 +101,14 @@ def cmd_pack(args):
     # 2. Downstream call sites for requested symbols
     if args.symbols:
         out_lines.append("\n## Downstream Call Sites\n")
+        hits_by_symbol = find_symbol_hits(repo, args.files, args.symbols)
         for sym in args.symbols:
-            try:
-                res = subprocess.run(
-                    ["grep", "-rn", "--include=*.lean", sym, "Percolator"],
-                    cwd=repo, capture_output=True, text=True, timeout=15
-                )
-                hits = [h for h in res.stdout.splitlines() if not any(h.startswith(f + ":") for f in args.files)]
-            except Exception as e:
-                hits = [f"(grep error: {e})"]
-            out_lines.append(f"\n### `{sym}` ({len(hits)} external hits)\n")
-            for h in hits[:25]:
-                out_lines.append(f"- `{h[:140]}`\n")
-            if len(hits) > 25:
-                out_lines.append(f"- ... (+{len(hits) - 25} more)\n")
+            count, preview = hits_by_symbol[sym]
+            out_lines.append(f"\n### `{sym}` ({count} external hits)\n")
+            for h in preview:
+                out_lines.append(f"- `{h}`\n")
+            if count > len(preview):
+                out_lines.append(f"- ... (+{count - len(preview)} more)\n")
 
     text = "".join(out_lines)
     if args.out:

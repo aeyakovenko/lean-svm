@@ -5,6 +5,7 @@ echo "=== 0. Every module that the tests compile is built by lake build ==="
 python3 -B scripts/check_reach.py
 python3 -B scripts/check_docs.py
 python3 -B scripts/check_tactics.py
+python3 -B -m unittest discover -s scripts -p test_flash_harness_v2.py
 
 echo "=== 1. Build Lean 4 SDK, compiler, and formal proofs ==="
 lake build
