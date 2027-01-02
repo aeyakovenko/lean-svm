@@ -74,6 +74,11 @@ private theorem writeU64_away (s : SvmState) (w a v : UInt64) (h : Away w 8 a) :
   rw [CompileProofs.svmState_writeU64_eq_storeBytes]
   exact storeBytes_eq_outside _ _ .b8 _ a fun _ hj => h.ne hj
 
+private theorem writeU32_away (s : SvmState) (w a : UInt64) (v : UInt32) (h : Away w 4 a) :
+    (s.writeU32 w v).mem a = s.mem a := by
+  rw [CompileProofs.svmState_writeU32_eq_storeBytes]
+  exact storeBytes_eq_outside _ _ .b4 _ a fun _ hj => h.ne hj
+
 private theorem writeU8_away (s : SvmState) (w a : UInt64) (v : UInt8) (h : Away w 1 a) :
     (s.writeU8 w v).mem a = s.mem a := by
   have ne : a ≠ w := by simpa using h.ne (k := 0) (by decide)
@@ -99,6 +104,23 @@ private theorem memset_away (dst val len a : UInt64) (s s' : SvmState) {n : Nat}
   · cases run
   cases run
   exact ite_eq_right (overlay_off le h)
+
+private theorem memcpy_away (dst src len a : UInt64) (s s' : SvmState) {n : Nat} (le : len.toNat ≤ n)
+    (h : Away dst n a) (run : sysMemcpy dst src len s = .ok () s') : s'.mem a = s.mem a := by
+  have loop : ∀ m st, m ≤ len.toNat → (sysMemcpy.loop dst src len m st).mem a = st.mem a := by
+    intro m
+    induction m with
+    | zero => exact fun _ _ => rfl
+    | succ m ih =>
+      intro st hm
+      rw [sysMemcpy.loop, ih _ (by omega)]
+      have ne : a ≠ dst + (len.toNat - (m + 1)).toUInt64 := h.ne (k := len.toNat - (m + 1)) (by omega)
+      exact ite_eq_right (by simpa using ne)
+  rw [sysMemcpy_eq_loop] at run
+  split at run
+  · cases run
+  cases run
+  exact loop _ _ (Nat.le_refl _)
 
 private theorem unit_some {st : SvmStep Unit} {rv : UInt64} {mem' : UInt64 → UInt8} {env' : CompileProofs.SvmMeta}
     (h : (match st with | .ok () s' => some (0, s'.mem, s'.toMeta) | .err _ _ => none) = some (rv, mem', env')) :
@@ -300,6 +322,8 @@ def syscallKeepsCell (spHi : Int) (env : SpillEnv) (sym : String) (args : Array 
   match sym with
   | "sol_log_64_" | "sol_log_compute_units_" => true
   | "sol_memset_" => upTo 2 fun n => cellSpan spHi (a 0) n
+  | "sol_memcpy_" => upTo 2 fun n => cellSpan spHi (a 0) n
+  | "sol_memcmp_" => cellSpan spHi (a 3) 4
   | "sol_get_clock_sysvar" => cellSpan spHi (a 0) 40
   | "sol_get_rent_sysvar" => cellSpan spHi (a 0) 24
   | "sol_get_return_data" => upTo 1 fun n => n == 0 || (cellSpan spHi (a 0) n && cellSpan spHi (a 2) 32)
@@ -479,6 +503,18 @@ theorem solanaSyscallSem_keeps_cell {sp spHi frameLo : Int} {env : SpillEnv} {sy
     simp only [CompileProofs.solanaSyscallSem] at hSys
     obtain ⟨s', hR, rfl⟩ := unit_some hSys
     exact memset_away _ _ _ _ _ _ (e3 ▸ le) (e1 ▸ away 0 n ok) hR
+  · obtain ⟨n, le, ok⟩ := bounded 2 _ hOk
+    simp only [CompileProofs.solanaSyscallSem] at hSys
+    obtain ⟨s', hR, rfl⟩ := unit_some hSys
+    exact memcpy_away _ _ _ _ _ _ (e3 ▸ le) (e1 ▸ away 0 n ok) hR
+  · have out := e4 ▸ away 3 4 hOk
+    simp only [CompileProofs.solanaSyscallSem] at hSys
+    obtain ⟨s', hR, rfl⟩ := unit_some hSys
+    unfold sysMemcmp at hR
+    split at hR
+    · cases hR
+    cases hR
+    exact writeU32_away _ _ _ _ out
   · have out := e1 ▸ away 0 40 hOk
     have part : ∀ d : Nat, d + 8 ≤ 40 → Away ((evalCallArgs ir args).1 + UInt64.ofNat d) 8 a := by
       intro d hd

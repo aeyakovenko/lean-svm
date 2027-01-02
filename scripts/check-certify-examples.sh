@@ -84,6 +84,9 @@ grep -Fq "first refused in function" build/uncheckedLoad.log
 for name in copy compare units; do
   lake env .lake/build/bin/lean-svm build Examples.CertifySyscalls "Examples.CertifySyscalls.$name" \
     -o "build/syscall_$name.so" --certify
+  lake env .lake/build/bin/lean-svm certify Examples.CertifySyscalls "Examples.CertifySyscalls.$name" \
+    --check-spill "build/syscall_$name.so" >"build/syscall_$name.spill.log"
+  grep -Fq "Whole-program spill frame check passed" "build/syscall_$name.spill.log"
 done
 for name in copyTooLong compareTooLong compareResultOutside; do
   if lake env .lake/build/bin/lean-svm build Examples.CertifySyscallsRefused "Examples.CertifySyscallsRefused.$name" \
@@ -92,4 +95,12 @@ for name in copyTooLong compareTooLong compareResultOutside; do
     exit 1
   fi
   grep -Fq "not provably inside its stackAlloc buffer" "build/$name.log"
+done
+for name in copyToCell compareResultToCell copyToCellNoAlloc; do
+  if lake env .lake/build/bin/lean-svm build Examples.CertifySyscallsRefused "Examples.CertifySyscallsRefused.$name" \
+      -o "build/$name.so" --certify >"build/$name.log" 2>&1; then
+    echo "Unexpected acceptance of $name" >&2
+    exit 1
+  fi
+  grep -Fq "TraceSpillSafe violation" "build/$name.log"
 done

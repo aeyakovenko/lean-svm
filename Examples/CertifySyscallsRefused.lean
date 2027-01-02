@@ -26,4 +26,21 @@ def compareResultOutside (input : Ptr) : SolanaM Unit := do
   let res ← stackAlloc 8
   sysMemcmp (acc + ABI.accDataOffset) (acc + (ABI.accDataOffset + 8)) 8 (res + 8)
 
+/-! Writes by the call itself onto the stack cell, `0x20003FFF8`. -/
+
+def copyToCell (input : Ptr) : SolanaM Unit := do
+  let (acc, _, _) ← Input.parse1 input
+  let _ ← stackAlloc 8
+  memcpy 0x20003FFF8 (acc + ABI.accDataOffset) 8
+
+def compareResultToCell (input : Ptr) : SolanaM Unit := do
+  let (acc, _, _) ← Input.parse1 input
+  let _ ← stackAlloc 8
+  sysMemcmp (acc + ABI.accDataOffset) (acc + (ABI.accDataOffset + 8)) 8 0x20003FFF8
+
+/-- The same without a `stackAlloc`. -/
+def copyToCellNoAlloc (input : Ptr) : SolanaM Unit := do
+  let (acc, _, _) ← Input.parse1 input
+  memcpy 0x20003FFF8 (acc + ABI.accDataOffset) 8
+
 end Examples.CertifySyscallsRefused

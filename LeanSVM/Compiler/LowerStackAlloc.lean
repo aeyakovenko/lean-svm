@@ -1906,13 +1906,14 @@ theorem prim_rebase (ro : MonoRodata) (fn : Lean.Name) (vs : List MonoVal) (mc :
               | exact mem_rebase ro fn _ mc sp hne))
     | exact mem_rebase ro fn _ mc sp hne
 
-def SafeSyscall (sym : String) : Prop :=
-  sym = "sol_log_64_" ∨ sym = "sol_get_clock_sysvar" ∨ sym = "sol_get_rent_sysvar" ∨
-    sym = "sol_create_program_address" ∨ sym = "sol_try_find_program_address" ∨
-    sym = "sol_invoke_signed_c" ∨ sym = "sol_set_return_data" ∨ sym = "sol_memset_" ∨
-    sym = "sol_get_return_data" ∨ sym = "sol_sha256" ∨ sym = "sol_keccak256" ∨
-    sym = "sol_blake3" ∨ sym = "sol_secp256k1_recover" ∨ sym = "sol_memcpy_" ∨ sym = "sol_memcmp_" ∨
-    sym = "sol_log_compute_units_"
+/-- The syscalls a certified program may make from a node that no other check of the stack-cell walk covers. -/
+def safeSyscalls : List String :=
+  ["sol_log_64_", "sol_log_compute_units_", "sol_get_clock_sysvar", "sol_get_rent_sysvar",
+    "sol_create_program_address", "sol_try_find_program_address", "sol_invoke_signed_c", "sol_set_return_data",
+    "sol_get_return_data", "sol_memcpy_", "sol_memset_", "sol_memcmp_", "sol_sha256", "sol_keccak256",
+    "sol_blake3", "sol_secp256k1_recover"]
+
+def SafeSyscall (sym : String) : Prop := sym ∈ safeSyscalls
 
 theorem clock_meta (p : UInt64) (s : SvmState) : (clockWrite p s).toMeta = s.toMeta := rfl
 
