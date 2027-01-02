@@ -6,6 +6,7 @@
 import LeanSVM.Compiler.SourceSimKit
 import LeanSVM.Compiler.ReturnDataWitness
 import LeanSVM.Compiler.Sha256Witness
+import LeanSVM.Compiler.MemWitness
 
 set_option autoImplicit false
 
@@ -23,7 +24,8 @@ def checkExternSupported (ctx : LowerCtx) : Bool :=
     | .letBind _ (.externCall sym _) _ => sym == "sol_set_return_data" || sym == "sol_sha256" || sym == "sol_log_64_" ||
         sym == "sol_log_compute_units_" || sym == "sol_get_clock_sysvar" || sym == "sol_get_rent_sysvar" ||
         sym == "sol_create_program_address" || sym == "sol_try_find_program_address" ||
-        sym == "sol_invoke_signed_c"
+        sym == "sol_invoke_signed_c" || sym == "sol_memcpy_" || sym == "sol_memset_" ||
+        sym == "sol_memcmp_"
     | _ => true
 
 private theorem frameSpillPrivate_below_acc {p : Program} {fcert : FrameLayoutCert} {ec : FuncCert}
@@ -54,6 +56,15 @@ theorem syscallWitness_of_sha256Check {p : Program} {fcert : FrameLayoutCert} {e
     HostSafeCert.HostSyscallExtraWitness p ec hs
       (frameSpillPrivate p fcert ec hs sbpfInitStackSp) x :=
   Sha256Witness.hostSyscallExtraWitness_of_check hC hPtr (frameSpillPrivate_below_acc hLay hCert)
+
+/-- The `sol_memcpy_` / `sol_memset_` / `sol_memcmp_` counterpart of `syscallWitness_of_check`. -/
+theorem syscallWitness_of_memCheck {p : Program} {fcert : FrameLayoutCert} {ec : FuncCert}
+    {hs : List FuncCert} {x : Input} (hC : MemWitness.checkMemArgs p = true)
+    (hLay : checkFrameLayout fcert p = true) (hCert : checkCertFrames fcert ec hs = true)
+    (hPtr : x.ptr = ACC_MEM_LO) :
+    HostSafeCert.HostSyscallExtraWitness p ec hs
+      (frameSpillPrivate p fcert ec hs sbpfInitStackSp) x :=
+  MemWitness.hostSyscallExtraWitness_of_check hC hPtr (frameSpillPrivate_below_acc hLay hCert)
 
 end LeanSVM.Compiler.ReturnDataDischarge
 

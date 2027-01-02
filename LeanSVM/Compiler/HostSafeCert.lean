@@ -23,7 +23,8 @@ def staticHostSyscalls : List String :=
   ["sol_log_64_", "sol_log_compute_units_", "sol_get_clock_sysvar", "sol_get_rent_sysvar"]
 def supportedHostSyscalls : List String :=
   ["sol_log_64_", "sol_log_compute_units_", "sol_get_clock_sysvar", "sol_get_rent_sysvar",
-   "sol_sha256", "sol_set_return_data", "sol_invoke_signed_c"]
+   "sol_sha256", "sol_set_return_data", "sol_invoke_signed_c",
+   "sol_memcpy_", "sol_memset_", "sol_memcmp_"]
 def programUsesSyscall (p : Program) (sym : String) : Bool :=
   (p.entry :: p.helpers.toList).any fun f =>
     f.blocks.toList.any fun b =>
@@ -469,17 +470,32 @@ structure HostSyscallExtraWitness (p : Program) (ec : FuncCert) (hs : List FuncC
   setReturnDataHost : SyscallHostAt p ec hs priv x "sol_set_return_data"
   cpiRodata : SyscallRodataAt p x "sol_invoke_signed_c"
   cpiHost : SyscallHostAt p ec hs priv x "sol_invoke_signed_c"
+  memcpyRodata : SyscallRodataAt p x "sol_memcpy_"
+  memcpyHost : SyscallHostAt p ec hs priv x "sol_memcpy_"
+  memsetRodata : SyscallRodataAt p x "sol_memset_"
+  memsetHost : SyscallHostAt p ec hs priv x "sol_memset_"
+  memcmpRodata : SyscallRodataAt p x "sol_memcmp_"
+  memcmpHost : SyscallHostAt p ec hs priv x "sol_memcmp_"
 theorem HostSyscallExtraWitness.ofStatic {p : Program} {ec : FuncCert} {hs : List FuncCert}
     {priv : Ptr → Prop} {x : Input}
     (hNoSha : programUsesSyscall p "sol_sha256" = false)
     (hNoRet : programUsesSyscall p "sol_set_return_data" = false)
-    (hNoCpi : programUsesSyscall p "sol_invoke_signed_c" = false) :
+    (hNoCpi : programUsesSyscall p "sol_invoke_signed_c" = false)
+    (hNoCpy : programUsesSyscall p "sol_memcpy_" = false)
+    (hNoSet : programUsesSyscall p "sol_memset_" = false)
+    (hNoCmp : programUsesSyscall p "sol_memcmp_" = false) :
     HostSyscallExtraWitness p ec hs priv x :=
   { sha256Rodata := fun h => absurd h (by simp [hNoSha])
     sha256Host := fun h => absurd h (by simp [hNoSha])
     setReturnDataHost := fun h => absurd h (by simp [hNoRet])
     cpiRodata := fun h => absurd h (by simp [hNoCpi])
-    cpiHost := fun h => absurd h (by simp [hNoCpi]) }
+    cpiHost := fun h => absurd h (by simp [hNoCpi])
+    memcpyRodata := fun h => absurd h (by simp [hNoCpy])
+    memcpyHost := fun h => absurd h (by simp [hNoCpy])
+    memsetRodata := fun h => absurd h (by simp [hNoSet])
+    memsetHost := fun h => absurd h (by simp [hNoSet])
+    memcmpRodata := fun h => absurd h (by simp [hNoCmp])
+    memcmpHost := fun h => absurd h (by simp [hNoCmp]) }
 theorem syscallPreservesRodata_of_checkHostSafePure {p : Program} {x : Input}
     (hPure : checkHostSafePure p = true) : SyscallPreservesRodata p x := by
   intro f dst sym args ss ir env rv mem' env' hr hCall hMir
@@ -503,7 +519,7 @@ theorem syscallPreservesRodata_of_checkHostSafe {fcert : FrameLayoutCert} {p : P
   intro f dst sym args ss ir env rv mem' env' hr hCall hMir
   have hMem := syscall_sym_mem_of_hasOnlySyscallsIn hSafe.1 hr
   simp only [supportedHostSyscalls, List.mem_cons, List.not_mem_nil, or_false] at hMem
-  rcases hMem with rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  rcases hMem with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   · exact rodataMirror_pureSyscall (Or.inl rfl) hCall hMir
   · exact rodataMirror_pureSyscall (Or.inr (Or.inl rfl)) hCall hMir
   · exact rodataMirror_clock_above_stack hCall hRoBound
@@ -513,6 +529,9 @@ theorem syscallPreservesRodata_of_checkHostSafe {fcert : FrameLayoutCert} {p : P
   · exact hExtra.sha256Rodata (programUsesSyscall_of_reach hr) f dst args ss ir env rv mem' env' hr hCall hMir
   · exact rodataMirror_pureSyscall (Or.inr (Or.inr (Or.inr rfl))) hCall hMir
   · exact hExtra.cpiRodata (programUsesSyscall_of_reach hr) f dst args ss ir env rv mem' env' hr hCall hMir
+  · exact hExtra.memcpyRodata (programUsesSyscall_of_reach hr) f dst args ss ir env rv mem' env' hr hCall hMir
+  · exact hExtra.memsetRodata (programUsesSyscall_of_reach hr) f dst args ss ir env rv mem' env' hr hCall hMir
+  · exact hExtra.memcmpRodata (programUsesSyscall_of_reach hr) f dst args ss ir env rv mem' env' hr hCall hMir
 /-- Discharges `HostSafePriv p ec hs priv x`
     from `checkHostSafe p = true` + `HostSyscallExtraWitness`. -/
 theorem hostSafe_of_checkHostSafe {fcert : FrameLayoutCert} {p : Program}
@@ -539,7 +558,7 @@ theorem hostSafe_of_checkHostSafe {fcert : FrameLayoutCert} {p : Program}
     unfold fcBase alignedBaseStack
     rw [hAllocEq]
     omega
-  rcases hMem with rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  rcases hMem with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   · trivial
   · trivial
   · have hB := clockRent_arg_in_frame 40 hSafe.2 hLay hSpLo hSpHi rfl hIR
@@ -553,6 +572,12 @@ theorem hostSafe_of_checkHostSafe {fcert : FrameLayoutCert} {p : Program}
   · exact hExtra.setReturnDataHost (programUsesSyscall_of_reach hIR) f fc d saved dst args ss D ir env
       hr hAct hD machMem hAgree hHostPriv
   · exact hExtra.cpiHost (programUsesSyscall_of_reach hIR) f fc d saved dst args ss D ir env
+      hr hAct hD machMem hAgree hHostPriv
+  · exact hExtra.memcpyHost (programUsesSyscall_of_reach hIR) f fc d saved dst args ss D ir env
+      hr hAct hD machMem hAgree hHostPriv
+  · exact hExtra.memsetHost (programUsesSyscall_of_reach hIR) f fc d saved dst args ss D ir env
+      hr hAct hD machMem hAgree hHostPriv
+  · exact hExtra.memcmpHost (programUsesSyscall_of_reach hIR) f fc d saved dst args ss D ir env
       hr hAct hD machMem hAgree hHostPriv
 private theorem static_sub_supported {p : Program}
     (hStat : hasOnlySyscallsIn staticHostSyscalls p = true) :
@@ -603,7 +628,9 @@ theorem syscallPreservesRodata_of_checkHostSafeStatic {fcert : FrameLayoutCert} 
     (by simp [checkHostSafe, hSub, hStat.2]) hLay hSpLo hSpHi hRoBound
     (HostSyscallExtraWitness.ofStatic
       (hNo "sol_sha256" (by decide)) (hNo "sol_set_return_data" (by decide))
-      (hNo "sol_invoke_signed_c" (by decide)))
+      (hNo "sol_invoke_signed_c" (by decide))
+      (hNo "sol_memcpy_" (by decide)) (hNo "sol_memset_" (by decide))
+      (hNo "sol_memcmp_" (by decide)))
 /-- Tier 2 `HostSafePriv`: discharges `checkHostSafeStatic` (pure/logging + frame-local
     `sol_get_clock_sysvar` / `sol_get_rent_sysvar`) from statically checkable frame-layout,
     cert-frame/alloc-match, and stack-bound premises (no dynamic syscall pointer witnesses). -/
@@ -620,7 +647,9 @@ theorem hostSafe_of_checkHostSafeStatic {fcert : FrameLayoutCert} {p : Program}
     (by simp [checkHostSafe, hSub, hStat.2]) hLay hCert hMatch hSpLo hSpHi
     (HostSyscallExtraWitness.ofStatic
       (hNo "sol_sha256" (by decide)) (hNo "sol_set_return_data" (by decide))
-      (hNo "sol_invoke_signed_c" (by decide)))
+      (hNo "sol_invoke_signed_c" (by decide))
+      (hNo "sol_memcpy_" (by decide)) (hNo "sol_memset_" (by decide))
+      (hNo "sol_memcmp_" (by decide)))
 end LeanSVM.Compiler.HostSafeCert
 open Lean Elab Command in
 #eval show CommandElabM Unit from liftTermElabM do
