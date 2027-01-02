@@ -6114,7 +6114,8 @@ elab_rules : tactic
         let before := found.flatten.size
         let size := (((env.find? n).bind (·.value?)).map (Same.splitsAndCalls blocks.contains)).getD 0
         let together ← if size ≤ Same.smallBlock then Same.families found.flatten else pure found.flatten
-        trace[svm.same] "{n}: {before} jumps of families, {together.size} after they are put together"
+        trace[svm.same] "{n}: {size} splits and calls, {before} jumps of families, {together.size} after they are put \
+          together"
         let groups ← Same.byFlags together
         let some jumps := groups[0]? | continue
         trace[svm.same] "{n}: {jumps.size} jumps"
