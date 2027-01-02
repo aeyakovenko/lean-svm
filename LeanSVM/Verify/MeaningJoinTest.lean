@@ -225,8 +225,9 @@ example (x a b : UInt64) (h0 : ¬a = 0) (h1 : a ≤ b) (h2 : b ≤ a)
   svm_same [] [] []
 
 /-- One fact names a word where the opposite one has the constant that it is there, under more conditions than are
-split. -/
-example (m p q r s a b c d e g : UInt64)
+split. The `+ t` keeps each of the two facts possible by itself: without it the left side is the smaller of a word
+and the right side, which is at most it. -/
+example (m p q r s a b c d e g t : UInt64)
     (h1 : (if (if m = 18446744073709551615 then 18446744073709551615 else if m * p = q * (if r ≤ s then s - r else
       0) then m else m + 1) ≤ ((if ((if ((if ((if (if a ≤ b then a else b) ≤ c then (if a ≤ b then a else b)
       else c) + c) ≤ d then ((if (if a ≤ b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) else
@@ -252,7 +253,7 @@ example (m p q r s a b c d e g : UInt64)
       ((if ((if ((if (if a ≤ b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) ≤ d then ((if (if
       a ≤ b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) else d) + d) ≤ e then ((if ((if (if
       a ≤ b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) ≤ d then ((if (if a ≤ b then a else
-      b) ≤ c then (if a ≤ b then a else b) else c) + c) else d) + d) else e) + e) else g) + g))
+      b) ≤ c then (if a ≤ b then a else b) else c) + c) else d) + d) else e) + e) else g) + g) + t)
     (h2 : ¬(if (if m = 18446744073709551615 then m else if m * p = q * (if r ≤ s then s - r else 0) then m else m +
       1) ≤ ((if ((if ((if ((if (if a ≤ b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) ≤ d
       then ((if (if a ≤ b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) else d) + d) ≤ e then
@@ -278,7 +279,7 @@ example (m p q r s a b c d e g : UInt64)
       then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) ≤ d then ((if (if a ≤ b then a else b) ≤ c
       then (if a ≤ b then a else b) else c) + c) else d) + d) ≤ e then ((if ((if (if a ≤ b then a else b) ≤ c
       then (if a ≤ b then a else b) else c) + c) ≤ d then ((if (if a ≤ b then a else b) ≤ c then (if a ≤ b
-      then a else b) else c) + c) else d) + d) else e) + e) else g) + g)) :
+      then a else b) else c) + c) else d) + d) else e) + e) else g) + g) + t) :
     (SolanaM.fail 130 : SolanaM UInt64) = pure 0 := by
   svm_same [] [] []
 
