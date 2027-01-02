@@ -6117,10 +6117,14 @@ elab_rules : tactic
         let found ← (#[jumps] ++ beside.map (·.2.2)).mapM Same.reachable
         modify fun s => { s with jumps := s.jumps.filter (·.1 != n) }
         let before := found.flatten.size
-        let size : Nat := (((env.find? n).bind (·.value?)).map fun v => (Same.splitsAndCalls blocks.contains v).run' {}).getD 0
-        let together ← if size ≤ Same.smallBlock then Same.families found.flatten else pure found.flatten
-        trace[svm.same] "{n}: {size} splits and calls, {before} jumps of families, {together.size} after they are put \
-          together"
+        -- The block is looked at only where `families` would put jumps together.
+        let together ← if before < Same.manyFamilyJumps then pure found.flatten else do
+          let value := (env.find? n).bind (·.value?)
+          let size : Nat := (value.map fun v => (Same.splitsAndCalls blocks.contains v).run' {}).getD 0
+          let together ← if size ≤ Same.smallBlock then Same.families found.flatten else pure found.flatten
+          trace[svm.same] "{n}: {size} splits and calls, {before} jumps of families, {together.size} after they are \
+            put together"
+          pure together
         let groups ← Same.byFlags together
         let some jumps := groups[0]? | continue
         trace[svm.same] "{n}: {jumps.size} jumps"
