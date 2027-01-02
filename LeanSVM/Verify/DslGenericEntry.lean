@@ -337,8 +337,9 @@ private def unrollEntryCore (allowPeel : Bool) (extra : Array Name) (e : Expr) :
   for n in entryRflLemmas do
     thms ← thms.addConst n
   let simprocs ← Simp.getSimprocs
+  -- `instances`: also in the `Decidable` instance of a condition, or it keeps the names that the condition lost.
   let ctx ← Simp.mkContext
-    (config := { zeta := true, beta := true, iota := true, proj := true, decide := true })
+    (config := { zeta := true, beta := true, iota := true, proj := true, decide := true, instances := true })
     (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
   let ty ← inferType e
   let (e1, hBind?) ← reduceRecording ctx #[simprocs] workExpr

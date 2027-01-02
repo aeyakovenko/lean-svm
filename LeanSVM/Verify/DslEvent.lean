@@ -360,8 +360,9 @@ private def unrollHandlerCore (extra : Array Name) (e : Expr) : TermElabM Expr :
     thms ← thms.addDeclToUnfold n
   for n in unrollRflLemmas do
     thms ← thms.addConst n
+  -- `instances`: also in the `Decidable` instance of a condition, or it keeps the names that the condition lost.
   let ctx ← Simp.mkContext
-    (config := { zeta := true, beta := true, iota := true, proj := true, decide := true })
+    (config := { zeta := true, beta := true, iota := true, proj := true, decide := true, instances := true })
     (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
   let (e1, _) ← dsimp e ctx
   let (e2, hCtrl?) ← lowerDslControl (base ++ extra) unrollRflLemmas e1
