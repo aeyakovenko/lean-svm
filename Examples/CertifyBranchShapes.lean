@@ -70,4 +70,18 @@ def sameHelperEntry (input : Ptr) : SolanaM Unit := do
   let (a0, ix, pid) ← Input.parse1 input
   sameHelper.run (Cursor.fixed (fun _ => a0) ix pid)
 
+/-! A `Scalar.ite` returns a pair, and more steps follow. -/
+
+@[inline] def pairIte (a b : UInt64) : Scalar (UInt64 × UInt64) := do
+  let p ← Scalar.ite (b == 0) (do return (a, b)) (do return (b, a))
+  Scalar.require (p.1 >= 1) 7
+  return p
+
+def pairEntry (input : Ptr) : SolanaM Unit := do
+  let (_, ix, _) ← Input.parse1 input
+  let a ← loadU64 ix.ptr 0
+  let b ← loadU64 ix.ptr 8
+  let (x, y) ← (pairIte a b).run
+  log64 x y 0 0 0
+
 end Examples.CertifyBranchShapes

@@ -253,6 +253,8 @@ structure LowerState where
       result, or the result of a call that may propagate one). Compiled sBPF ABORTS on those
       errors, so branching on them is only accepted with standard error propagation. -/
   trapErrVars       : Std.HashMap FVarId Name := {}
+  /-- The declared type of each variable bound in the code lowered so far. -/
+  fvarTypes         : Std.HashMap FVarId Expr := {}
   /-- Memo for `codeMayTrapErr` (per callee declaration). -/
   trapDeclCache     : Std.HashMap Name Bool := {}
   /-- Memo for `codeMayEscapeStackAlloc` (per auto-outline candidate). -/
@@ -939,6 +941,32 @@ partial def computeLayout? (env : Environment) (ty : Expr)
                     some (.taggedSum allCtors maxPay)
           | _ => none
       | _ => none
+
+/-- `types` with the variables that the head of `code` binds. -/
+def addBinderTypes (types : Std.HashMap FVarId Expr) : Code .pure → Std.HashMap FVarId Expr
+  | .let d _ => types.insert d.fvarId d.type
+  | .jp d _ => d.params.foldl (fun m p => m.insert p.fvarId p.type) types
+  | .cases cs => cs.alts.foldl (fun m a => match a with
+      | .alt _ params _ _ => params.foldl (fun m p => m.insert p.fvarId p.type) m
+      | _ => m) types
+  | _ => types
+
+/-- The type of argument `idx` at each `jmp jp` in `code`, where it is known. -/
+partial def jumpArgTypes (jp : FVarId) (idx : Nat) (types : Std.HashMap FVarId Expr)
+    (code : Code .pure) : List (Option Expr) :=
+  let types := addBinderTypes types code
+  match code with
+  | .let _ k => jumpArgTypes jp idx types k
+  | .fun d k => jumpArgTypes jp idx types d.value ++ jumpArgTypes jp idx types k
+  | .jp d k => jumpArgTypes jp idx types d.value ++ jumpArgTypes jp idx types k
+  | .jmp f args => if f == jp then [match args[idx]? with | some (.fvar a) => types[a]? | _ => none] else []
+  | .cases cs => cs.alts.toList.flatMap fun a => jumpArgTypes jp idx types a.getCode
+  | _ => []
+
+/-- The type that every jump passes, if they all pass the same one. -/
+def sharedType : List (Option Expr) → Option Expr
+  | some t :: rest => if rest.all (· == some t) then some t else none
+  | _ => none
 
 /-- Require a valid multi-register `ValLayout` at a register boundary, or fail loudly at compile time. -/
 private def requireLayout (env : Environment) (ty : Expr) (what : String) : LowerM ValLayout :=
@@ -6680,6 +6708,7 @@ partial def lowerCode
   if fuel == 0 then
     throw "inlining/lowering fuel exhausted (possible unbounded non-tail recursion)"
   let env := (← get).env
+  modify fun st => { st with fvarTypes := addBinderTypes st.fvarTypes code }
 
   match code with
   | .return fid =>
@@ -7258,10 +7287,17 @@ partial def lowerCode
     let mut pRegs : Array VReg := #[]
     let mut pLayouts : Array ValLayout := #[]
     let mut jpEnv := envMap
+    let known := (← get).fvarTypes
     for p in jpDecl.params do
+      -- Lean gives the fields that it adds to a join point (of a pair from `Scalar.ite`) the type
+      -- `lcAny`. The layout then comes from the type that every jump passes; each jump checks it.
+      let ty :=
+        if p.type.consumeMData.isConstOf `lcAny then
+          (sharedType (jumpArgTypes jpDecl.fvarId pLayouts.size known k)).getD p.type
+        else p.type
       let layout ←
-        if isErasedType p.type || p.type.isSort then pure ValLayout.erased
-        else requireLayout env p.type s!"join point '{jpDecl.binderName}' parameter '{p.binderName}'"
+        if isErasedType ty || ty.isSort then pure ValLayout.erased
+        else requireLayout env ty s!"join point '{jpDecl.binderName}' parameter '{p.binderName}'"
       pLayouts := pLayouts.push layout
       let mut paramVRegs : Array VReg := #[]
       for _ in [0:layout.width] do
