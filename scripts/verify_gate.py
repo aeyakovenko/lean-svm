@@ -86,13 +86,16 @@ def check_hygiene_namespaces(repo: Path, hygiene_rel: str) -> list[str]:
 
 
 def git_changed_lean_files(repo: Path) -> list[str]:
-    out = subprocess.check_output(["git", "status", "--porcelain"], cwd=repo, text=True)
+    """The changed and new `.lean` files, also those in a new folder. Deleted ones are left out."""
+    cmd = ["git", "status", "--porcelain", "--untracked-files=all", "-z"]
+    entries = iter(subprocess.check_output(cmd, cwd=repo, text=True).split("\0"))
     res: list[str] = []
-    for line in out.splitlines():
-        if len(line) >= 4:
-            path = line[3:].split(" -> ")[-1].strip()
-            if path.endswith(".lean"):
-                res.append(path)
+    for entry in entries:
+        status, path = entry[:2], entry[3:]
+        if "R" in status or "C" in status:
+            next(entries)  # the old name
+        if path.endswith(".lean") and "D" not in status:
+            res.append(path)
     return res
 
 

@@ -10,6 +10,7 @@ echo "=== 1. Build Lean 4 SDK, compiler, and formal proofs ==="
 lake build
 
 echo "=== 1a. Static proof-hygiene gate (verify_gate.py, lean-svm#130) ==="
+./scripts/test-verify-gate.sh
 python3 -B scripts/verify_gate.py \
   LeanSVM/Svm/Checker.lean \
   LeanSVM/Svm/CheckerDeclTest.lean \
