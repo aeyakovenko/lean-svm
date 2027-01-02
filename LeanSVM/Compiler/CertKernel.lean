@@ -605,6 +605,8 @@ private partial def compileSegmented (dir : System.FilePath) (header : String)
           let out ← compile module options
           -- The same clock as the segment's own lines: after its last one the module is written.
           (← IO.FS.Handle.mk s!"{state}.log" .append).putStrLn s!"{← IO.monoMsNow} segment {k'}: process has ended"
+          -- The next attempt goes on after a failure: what this one said is kept.
+          if out.exitCode != 0 then IO.FS.writeFile (dir / s!"{module}.log") (out.stdout ++ out.stderr)
           return out)
       -- Until the goals for the next segment are there, or this one is done.
       if let some task := this then
