@@ -50,7 +50,9 @@ private def usage : String :=
   "  --write-only <folder>  With --kernel-proof, write the modules of the certificate to a new folder and stop.\n" ++
   "                    Nothing is proved; the exit code is 3\n" ++
   "  --segment <n>     With --kernel-proof, a comparison with the source of more than <n> statements goes on\n" ++
-  "                    in segments, each a module and a process of its own, so that none holds all of it\n" ++
+  "                    in segments, each a module and a process of its own, so that none holds all of it.\n" ++
+  "                    While the module of one segment is checked and written, the next one is proved, as\n" ++
+  "                    far as --jobs allows: it bounds all processes together\n" ++
   "  --resume          With --written and --segment, after a run that was interrupted: a finished segment of that\n" ++
   "                    run is not proved again where its text is the same, its files are there and no library has\n" ++
   "                    been built since. It is taken on trust from the folder: nobody else may have written there\n" ++

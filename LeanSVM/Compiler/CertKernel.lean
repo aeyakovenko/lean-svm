@@ -534,12 +534,15 @@ private def newestLibrary (dir : System.FilePath) : IO (Option IO.FS.SystemTime)
   return some newest
 
 /-- Compiles the module `name`. Where one of its comparisons with the source reaches the limit of `segment`
-statements, that theorem is proved by a chain of modules, one process each, and the module then composes them. Each
-segment of a proof is made with the same attempt; if one fails, all of them are made again with the next. -/
+statements, that theorem is proved by a chain of modules, one process each, and the module then composes them. A
+segment starts when the one before has written the goals that it leaves open, so the two run side by side; no third
+one starts before the first of them is done. Each segment of a proof is made with the same attempt; if one fails, all
+of them are made again with the next. -/
 private partial def compileSegmented (dir : System.FilePath) (header : String)
     (compile : String → Array String → IO IO.Process.Output) (segment : Nat) (reusable : Option IO.FS.SystemTime)
     (reused : IO.Ref Nat) (name : String) (depth : Nat := 0) : IO IO.Process.Output := do
   let file (name : String) := dir / s!"{name}.lean"
+  let olean (name : String) := dir / s!"{name}.olean"
   let limit := #[s!"-Dweak.svm_same.segment={segment}"]
   let stopped (why : String) : IO.Process.Output := { exitCode := 1, stdout := why ++ "\n", stderr := "" }
   -- What an interrupted run found about the module is not found again.
@@ -556,45 +559,83 @@ private partial def compileSegmented (dir : System.FilePath) (header : String)
     | .ok parts => pure parts
     | .error why => return stopped s!"{theorem'} is over the limit of {segment} statements, but {why}"
   let prefix' := s!"{name}_segment_{short}"
+  -- Whether the module `m` is what an interrupted run has compiled from `source`.
+  let finished (reuse : Option IO.FS.SystemTime) (m source : String) : IO Bool := do
+    let some library := reuse | return false
+    unless (← (olean m).pathExists) && (← (file m).pathExists) do return false
+    unless (← IO.FS.readFile (file m)) == source do return false
+    return compare library (← (olean m).metadata).modified == .lt
+  let pre := s!"{prefix'}_pre"
+  unless ← finished reusable pre (CertSegments.pre parts) do
+    if ← (olean pre).pathExists then IO.FS.removeFile (olean pre)
+    IO.FS.writeFile (file pre) (CertSegments.pre parts)
+    let out ← compile pre limit
+    if out.exitCode != 0 then return out
   let mut failed := out
   for attempt in [first:3] do
     let state := dir / s!"{prefix'}_{attempt}"
-    let options := limit ++ #[s!"-Dweak.svm_same.segmentState={state}", s!"-Dweak.svm_same.attempt={attempt}"]
-    let mut previous : Option String := none
+    let options := limit ++ #[s!"-Dweak.svm_same.segmentState={state}", "-Dweak.svm_same.segmentSplit=true",
+      s!"-Dweak.svm_same.attempt={attempt}"]
+    let mut segments : Array String := #[]
+    -- The segment before the one that is started, if it is still at work.
+    let mut before : Option (Task (Except IO.Error IO.Process.Output)) := none
+    let mut opened : Option String := none
     let mut k := 1
     -- Once one segment is made again, so are all after it.
     let mut reuse := reusable
+    let mut refused : Option IO.Process.Output := none
     repeat
       let module := s!"{prefix'}_{attempt}_{k}"
-      -- The segment writes this file if it stops.
+      -- The segment writes these two if it stops.
       let rest : System.FilePath := s!"{state}.{k}"
-      let olean := dir / s!"{module}.olean"
-      let next := CertSegments.segment parts header short k previous
-      let finished ← match reuse with
-        | none => pure false
-        | some library =>
-          if !(← olean.pathExists) || !(← (file module).pathExists) || (← IO.FS.readFile (file module)) != next
-          then pure false
-          else pure (compare library (← olean.metadata).modified == .lt)
-      if finished then reused.modify (· + 1)
-      if finished then IO.println s!"{theorem'}: segment {k}, attempt {attempt}, proved by the interrupted run"
+      let goals := s!"{prefix'}_{attempt}_open{k}"
+      let next := CertSegments.segment parts header short k pre opened
+      let mut this : Option (Task (Except IO.Error IO.Process.Output)) := none
+      if (← finished reuse module next) && (!(← rest.pathExists) || (← (olean goals).pathExists)) then
+        reused.modify (· + 1)
+        IO.println s!"{theorem'}: segment {k}, attempt {attempt}, proved by the interrupted run"
       else
         reuse := none
-        if ← rest.pathExists then IO.FS.removeFile rest
-        if ← olean.pathExists then IO.FS.removeFile olean
+        for old in [rest, olean module, olean goals] do
+          if ← old.pathExists then IO.FS.removeFile old
         IO.FS.writeFile (file module) next
         IO.println s!"{theorem'}: segment {k}, attempt {attempt}"
-        let out ← compile module options
-        -- The same clock as the segment's own lines: after its last one the module is written.
-        (← IO.FS.Handle.mk s!"{state}.log" .append).putStrLn s!"{← IO.monoMsNow} segment {k}: process has ended"
-        if out.exitCode != 0 then
-          failed := out
-          break
-      previous := some module
-      unless ← rest.pathExists do
-        IO.FS.writeFile (file name) (CertSegments.composed parts header short module k)
-        return ← compileSegmented dir header compile segment reusable reused name (depth + 1)
+        let k' := k
+        this := some (← IO.asTask (prio := Task.Priority.dedicated) do
+          let out ← compile module options
+          -- The same clock as the segment's own lines: after its last one the module is written.
+          (← IO.FS.Handle.mk s!"{state}.log" .append).putStrLn s!"{← IO.monoMsNow} segment {k'}: process has ended"
+          return out)
+      -- Until the goals for the next segment are there, or this one is done.
+      if let some task := this then
+        while !(← IO.hasFinished task) && !(← (olean goals).pathExists) do IO.sleep 200
+      -- At most two at work: the one before has to end first.
+      if let some task := before then
+        let out ← IO.ofExcept task.get
+        if out.exitCode != 0 then refused := some out
+      before := this
+      segments := segments.push module
+      -- A segment that is done without goals left has proved the rest.
+      let ended ← match this with
+        | some task => IO.hasFinished task
+        | none => pure true
+      if ended then
+        if let some task := this then
+          let out ← IO.ofExcept task.get
+          if out.exitCode != 0 then refused := some out
+          before := none
+      if refused.isSome || (ended && !(← (olean goals).pathExists)) then break
+      opened := some goals
       k := k + 1
+    -- No segment is left at work, and every one that was started must have passed.
+    if let some task := before then
+      let out ← IO.ofExcept task.get
+      if out.exitCode != 0 && refused.isNone then refused := some out
+    match refused with
+    | some out => failed := out
+    | none =>
+      IO.FS.writeFile (file name) (CertSegments.composed parts header short pre segments.toList)
+      return ← compileSegmented dir header compile segment reusable reused name (depth + 1)
   return failed
 
 /-- Compile the modules in `dir` and check what the last one, `modName`, proves. -/
@@ -612,7 +653,9 @@ private def prove (entry : Name) (so : ByteArray) (dir : System.FilePath) (modNa
       return 1
   let file := dir / s!"{modName}.lean"
   let olean := dir / s!"{modName}.olean"
-  let run (name : String) (options : Array String) : IO IO.Process.Output :=
+  -- `jobs` bounds the processes, and a proof in segments runs two of them at a time.
+  let free ← IO.mkRef (max jobs 1)
+  let spawn (name : String) (options : Array String) : IO IO.Process.Output :=
     IO.Process.output
       { cmd := "lake",
         -- The text of the certificate is the same for every number of threads, and so is the proof. `weak.`: not every
@@ -621,6 +664,9 @@ private def prove (entry : Name) (so : ByteArray) (dir : System.FilePath) (modNa
           (dir / s!"{name}.olean").toString,
           (dir / s!"{name}.lean").toString],
         env := #[("LEAN_PATH", some leanPath)] }
+  let run (name : String) (options : Array String) : IO IO.Process.Output := do
+    while !(← free.modifyGet fun n => (n != 0, n - 1)) do IO.sleep 200
+    try spawn name options finally free.modify (· + 1)
   let reusable ← if resume then newestLibrary dir else pure none
   let reused ← IO.mkRef 0
   let compile (name : String) : IO IO.Process.Output :=

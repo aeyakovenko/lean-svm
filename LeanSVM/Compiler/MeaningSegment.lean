@@ -10,6 +10,10 @@ statements not yet proved, each closed over all its variables, become the defini
 `name.open_1 → statement`, and one that leaves nothing open has no premise. So `name.part_1 (name.part_2 … )` is a
 proof of the statement.
 
+Segment `k` names its own premise `name.held_k`, with the same body as `name.open_k`, which the composition has the
+kernel compare. With `svm_same.segmentSplit`, `name.open_k` is not in the segment's module: it is written to a
+module of its own as soon as the segment stops, so that the next segment starts while this one is still at work.
+
 To go on, a segment writes the open goals to a file. Nothing in the file is trusted: the next segment only starts
 from it, and what it proves is the definition `name.open_k` of the imported module. -/
 
@@ -20,6 +24,10 @@ namespace LeanSVM.Compiler.Meaning
 register_option svm_same.segmentState : String := {
   defValue := ""
   descr := "svm_segment: the start of the names of the files that hand the open goals from one segment to the next." }
+
+register_option svm_same.segmentSplit : Bool := {
+  defValue := false
+  descr := "svm_segment: write `open_k` to the module `<segmentState>_open<k>` when the segment stops." }
 
 namespace Segments
 
@@ -149,11 +157,14 @@ structure Left where
   /-- The goals this segment started with, in the order of the statements of `open_(k-1)`. -/
   started : Array MVarId := #[]
   ran : Bool := false
+  /-- The environment before the proof, in which `open_k` stands alone. -/
+  start : Option Environment := none
 
 private def hooks (base : Name) (k limit : Nat) (state : String) (left : IO.Ref Left) : Same.Segment where
   resume := do
     if (← left.get).ran then throwError "svm_segment: one `svm_same` in a segment"
-    left.modify ({ · with ran := true })
+    let env ← getEnv
+    left.modify ({ · with ran := true, start := some env })
     note state k "starts"
     if k == 1 then return false
     let rest ← read s!"{state}.{k - 1}"
@@ -182,7 +193,23 @@ private def hooks (base : Name) (k limit : Nat) (state : String) (left : IO.Ref 
     let name := base ++ .mkSimple s!"open_{k}"
     let value := ShareCommon.shareCommon (conjunction statements 0 statements.size)
     let started ← IO.monoMsNow
-    addDecl <| .defnDecl (← mkDefinitionValInferringUnsafe name [] (Expr.sort .zero) value ReducibilityHints.abbrev)
+    let define (name : Name) : MetaM Unit := do
+      addDecl <| .defnDecl (← mkDefinitionValInferringUnsafe name [] (Expr.sort .zero) value ReducibilityHints.abbrev)
+    if svm_same.segmentSplit.get (← getOptions) then
+      let olean : System.FilePath := s!"{state}_open{k}.olean"
+      let written : System.FilePath := s!"{state}_open{k}.tmp"
+      let env := (← left.get).start
+      withoutModifyingEnv do
+        if let some env := env then setEnv env
+        -- Not on another thread: a definition that the kernel refuses must not be written.
+        withOptions (Elab.async.set · false) <| define name
+        writeModule ((← getEnv).setMainModule (.mkSimple (olean.fileStem.getD ""))) written
+      -- The driver starts the next segment when the file is there.
+      IO.FS.rename written olean
+      note state k "open written"
+    else define name
+    let held := base ++ .mkSimple s!"held_{k}"
+    define held
     -- This waits for the kernel.
     discard <| IO.wait (← getEnv).checked
     trace[svm.same] "segment {k}: {goals.size} goals left open, defined in {(← IO.monoMsNow) - started} ms"
@@ -195,7 +222,7 @@ private def hooks (base : Name) (k limit : Nat) (state : String) (left : IO.Ref 
         let lctx ← getLCtx
         let xs := lctx.getFVars.filter fun x => ((lctx.get! x.fvarId!).value? (allowNondep := true)).isNone
         g.assign (mkAppN (projection statements premise i 0 statements.size) xs)
-    left.modify ({ · with premise := some (premise.fvarId!, mkConst name) })
+    left.modify ({ · with premise := some (premise.fvarId!, mkConst held) })
     modify fun s => { s with jumps := #[], opened := #[] }
   premise := return (← left.get).premise
   close := do
@@ -215,8 +242,8 @@ private def hooks (base : Name) (k limit : Nat) (state : String) (left : IO.Ref 
 end Segments
 
 /-- `svm_segment k name : statement := by tactics`: segment `k` of the proof of `statement`, in which the tactics call
-`svm_same` once. It adds `name.part_k`, and where it stops also `name.open_k`. Segments after the first import the
-module of the one before. -/
+`svm_same` once. It adds `name.part_k`, and where it stops also `name.held_k` and `name.open_k`. Segments after the
+first import `name.open_(k-1)`. -/
 syntax (name := svmSegment) "svm_segment " num ppSpace ident " : " term " := " "by " tacticSeq : command
 
 elab_rules : command

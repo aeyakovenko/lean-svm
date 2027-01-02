@@ -39,17 +39,23 @@ def split (text short : String) : Except String Split := do
     tactics := "".intercalate (tactics.map (· ++ "\n"))
     after := "\n".intercalate (lines.drop tactics.length) }
 
-/-- The module of segment `k`. The first has what the module had before the theorem; each other one has the
-`header` that every module of the certificate begins with, and imports the one before it. -/
-def segment (s : Split) (header short : String) (k : Nat) (previous : Option String) : String :=
-  s.imports ++ "import LeanSVM.Compiler.MeaningSegment\n" ++
-    (previous.elim s.before fun m => s!"import {m}\n" ++ header) ++
+/-- The module that every segment imports: what the module had before the theorem. -/
+def pre (s : Split) : String :=
+  s.imports ++ "import LeanSVM.Compiler.MeaningSegment\n" ++ s.before
+
+/-- The module of segment `k`. It begins with the `header` of every module of the certificate, and imports `pre` and,
+after the first, the module with the goals that the segment before left open. -/
+def segment (s : Split) (header short : String) (k : Nat) (pre : String) (opened : Option String) : String :=
+  s.imports ++ "import LeanSVM.Compiler.MeaningSegment\n" ++ s!"import {pre}\n" ++
+    (opened.elim "" fun m => s!"import {m}\n") ++ header ++
     s!"\nsvm_segment {k} {short} : {s.statement} := by\n{s.tactics}"
 
-/-- The module as it is when `n` segments have proved the theorem: it imports the last of them and composes them. -/
-def composed (s : Split) (header short : String) (last : String) (n : Nat) : String :=
+/-- The module as it is when the segments have proved the theorem: it imports them and composes their parts. -/
+def composed (s : Split) (header short pre : String) (segments : List String) : String :=
+  let n := segments.length
   let term := (List.range (n - 1)).reverse.foldl (init := s!"{short}.part_{n}") fun term i =>
     s!"{short}.part_{i + 1} ({term})"
-  s.imports ++ s!"import {last}\n" ++ header ++ s!"\ntheorem {short} : {s.statement} := {term}\n" ++ s.after
+  s.imports ++ "".intercalate ((pre :: segments).map fun m => s!"import {m}\n") ++ header ++
+    s!"\ntheorem {short} : {s.statement} := {term}\n" ++ s.after
 
 end LeanSVM.Compiler.CertSegments
