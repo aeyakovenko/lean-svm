@@ -1,10 +1,14 @@
 import LeanSVM.Verify.StepHandler
+import LeanSVM.Verify.DslGenericEntry
 
 /-!
 # A step loop whose body writes outside its table has no `Refines` (lean-svm#188)
 
 `Loop.body` is hand-written code, and `ran` and `works` of a loop ask for `Loop.Refines`. `Refines` says that a step
 changes no byte outside the table, so nothing is promised through this form about a body that does.
+
+`scripts/check-certify-kernel.sh` certifies `marksEntry`. The loop's body computes where the instruction data starts, which
+is a sum of a captured pointer and a constant (lean-svm#338).
 -/
 set_option autoImplicit false
 
@@ -40,5 +44,30 @@ theorem bad_does_not_refine : ¬ bad.Refines := by
   rw [stored] at same
   revert same
   decide
+
+open LeanSVM.Verify.DslMultiWrite LeanSVM.Verify.DslGenericEntry
+
+@[noinline] def mark (table ix j : UInt64) : SolanaM Unit := do
+  storeU64 table 48 j
+  storeU64 table 56 (ix + j)
+
+@[inline] def marked (_now : UInt64) : Handler 1 (Fin 1) 8 UInt64 Unit where
+  targets := fun _ => 0
+  specs := [(0, { writable := true, owner := .program, minSize := 64 })]
+  errAlias := Err.invalidAccountData
+  read := Query.arg 0
+  compute := fun _ _ => Pure.pure ()
+  fields := fun _ _ _ _ => Writes.nil
+  event := fun _ _ _ => ⟨1, 0, 0, 0, 0⟩
+
+/-- Four steps of `mark`. Only the compiled code matters here, `step` does not say what it does. -/
+@[inline, dsl_unroll] def marks : StepHandler.Loop 1 UInt64 where
+  table := 0
+  count := fun _ => 4
+  step := fun _ _ _ table => .ok table
+  body := fun _ table ix j => mark table ix j
+
+def marksEntry (input : Ptr) : SolanaM Unit := do
+  dsl_entry (withLoop marked marks) (pure 0 : SolanaM UInt64) Err.invalidAccountData input
 
 end LeanSVM.Verify.StepHandlerTest

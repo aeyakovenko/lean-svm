@@ -1457,24 +1457,58 @@ private partial def apps : MonoCode → List (Lean.Name × List MonoAtom)
   | .cases _ alts d => alts.flatMap (fun (_, _, b) => apps b) ++ (d.map apps).getD []
   | _ => []
 
+/-- An argument of a call in the body of a loop: a parameter, or a sum or difference of parameters and constants. -/
+private inductive LoopArg where
+  | param (place : Nat)
+  | const (n : UInt64)
+  | op (sign : String) (a b : LoopArg)
+
+private partial def LoopArg.of (params : List MonoVar) (defs : Defs) (v : MonoVar) : Option LoopArg :=
+  match params.idxOf? v, defs.lookup v with
+  | some i, _ => some (.param i)
+  | none, some (.atom (.lit (.uint64 n))) => some (.const n)
+  | none, some (.app f [.var a, .var b]) => do
+    let sign ← if f == `UInt64.add then some "+" else if f == `UInt64.sub then some "-" else none
+    return .op sign (← LoopArg.of params defs a) (← LoopArg.of params defs b)
+  | _, _ => none
+
+/-- The source of an argument, with `name i` for the parameter `i`. -/
+private def LoopArg.term (name : Nat → String) : LoopArg → String
+  | .param i => name i
+  | .const n => s!"({n} : _root_.UInt64)"
+  | .op sign a b => s!"({a.term name} {sign} {b.term name})"
+
+/-- Whether the parameter `i` is in the argument. -/
+private def LoopArg.reads (i : Nat) : LoopArg → Bool
+  | .param j => i == j
+  | .const _ => false
+  | .op _ a b => a.reads i || b.reads i
+
 /-- A copy of `StepLoop.steps` for one body, when that body is a single call: the signature of the copy
 and its source, written with the variables `a0`, `a1`, ... of its parameters. -/
 private def stepsCopy (own : List Own) (d : MonoDecl) : Option (Sig × String × String) := do
   unless (toString d.name).startsWith "LeanSVM.Verify.StepLoop.steps._at_." do none
   -- The captured variables, the index, the bound and the state.
   let words := d.params.length - 1
-  let [(t, _), (f, xs), (a, _), (self, _)] := apps d.body | none
-  unless t == `UInt64.decLt && a == `UInt64.add && self == d.name && 2 ≤ words do none
+  let arithmetic (f : Lean.Name) := f == `UInt64.add || f == `UInt64.sub
+  let [(t, _), (f, _), (self, _)] := (apps d.body).filter (!arithmetic ·.1) | none
+  unless t == `UInt64.decLt && self == d.name && 2 ≤ words do none
   let o ← own.find? (·.name == f)
+  let [(above, xs)] := selfCallsAt f [] d.body | none
   unless o.sig.monadic && o.sig.result.isNone && xs.length == o.sig.words + 1 do none
-  let places ← (xs.take o.sig.words).mapM fun
-    | .var v => d.params.idxOf? v
+  let args ← (xs.take o.sig.words).mapM fun
+    | .var v => LoopArg.of d.params above v
     | _ => none
-  let params ← (List.range words).mapM fun i =>
-    if i + 2 < words then (places.idxOf? i).bind (o.sig.params[·]?) else some (.word 64)
   let j := words - 2
+  let params ← (List.range words).mapM fun i =>
+    if i + 2 < words then
+      -- A captured variable has the type of the parameter that it is passed for. One in a sum is a `UInt64`.
+      ((args.zip o.sig.params).findSome? fun (a, shape) => match a with
+        | .param k => if k == i then some shape else none
+        | _ => none) <|> (if args.any (·.reads i) then some (.word 64) else none)
+    else some (.word 64)
   let call (index : String) := " ".intercalate <|
-    s!"_root_.{f}" :: places.map fun i => if i == j then index else s!"a{i}"
+    s!"_root_.{f}" :: args.map (·.term fun i => if i == j then index else s!"a{i}")
   let source := s!"_root_.LeanSVM.Verify.StepLoop.steps (fun x => {call "x"}) a{j} a{j + 1}"
   let next := " ".intercalate <| (List.range words).map fun i =>
     if i == j then s!"(a{j} + 1)" else s!"a{i}"

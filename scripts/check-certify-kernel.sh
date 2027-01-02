@@ -30,7 +30,7 @@ MIN_GB="${MIN_GB:-40}"
 
 # the native library is built here, once: the programs that run side by side find it built
 lake build lean-svm ${native:+LeanSVM:shared} \
-  LeanSVM.Verify.DslStoresTest LeanSVM.Verify.MeaningHelperTest LeanSVM.Verify.MeaningLoopTest LeanSVM.Svm.RealBytesChainProg \
+  LeanSVM.Verify.DslStoresTest LeanSVM.Verify.MeaningHelperTest LeanSVM.Verify.MeaningLoopTest LeanSVM.Verify.StepHandlerTest LeanSVM.Svm.RealBytesChainProg \
   LeanSVM.Verify.MeaningArithTest LeanSVM.Verify.MeaningJoinTest LeanSVM.Verify.MeaningMemTest LeanSVM.Verify.MeaningRefusalTest LeanSVM.Verify.ReadBackSharingTest LeanSVM.Verify.RootReturnTest \
   LeanSVM.Svm.CertSyscallProg LeanSVM.Svm.CertCpiProg LeanSVM.Svm.CertPdaProg LeanSVM.Svm.CertScaleProg LeanSVM.Svm.ElfStepBridge Examples.Counter Examples.ShadowCert \
   Examples.ShadowCertMacro LeanSVM.Compiler.InputAddrTest LeanSVM.Verify.WalkKeepTest \
@@ -177,6 +177,10 @@ passes Examples.ClockReplay Examples.ClockReplay.slotEntrypoint certifiedElf_so
 # Functions that call themselves, one shape of counter each.
 loop=LeanSVM.Verify.MeaningLoopTest
 passes "$loop" "$loop.loopsEntry" certifiedElf_so
+# The library's loop of steps, with a body that computes an argument, also in a handler (lean-svm#338).
+passes "$loop" "$loop.shiftedEntry" certifiedElf_so
+steps=LeanSVM.Verify.StepHandlerTest
+passes "$steps" "$steps.marksEntry" certifiedElf_so
 passes "$loop" "$loop.searchEntry" certifiedElf_so
 passes "$loop" "$loop.pairsEntry" certifiedElf_so
 passes "$loop" "$loop.seekEntry" certifiedElf_so
