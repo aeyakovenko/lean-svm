@@ -5574,6 +5574,20 @@ def putTogether? (one two : Jump) : SameM (Option Jump) := do
 /-- Blocks with fewer jumps keep them as they are, see `families`. -/
 def manyFamilyJumps : Nat := 64
 
+/-- The most splits and calls of a block whose jumps are put together: one statement for two walks the whole block with
+both sources, which cost no more than it saved up to 8, and at 39 took a statement from 0.02e9 heartbeats to 7e9. -/
+def smallBlock : Nat := 12
+
+/-- The number of places in `e` where a block splits or goes on in one of `blocks`. -/
+partial def splitsAndCalls (isBlock : Name → Bool) (e : Expr) : Nat :=
+  match e with
+  | .app f a => splitsAndCalls isBlock f + splitsAndCalls isBlock a
+  | .const n _ => if n == ``ite || n == ``dite || isBlock n then 1 else 0
+  | .lam _ t b _ | .forallE _ t b _ => splitsAndCalls isBlock t + splitsAndCalls isBlock b
+  | .letE _ t v b _ => splitsAndCalls isBlock t + splitsAndCalls isBlock v + splitsAndCalls isBlock b
+  | .mdata _ b | .proj _ _ b => splitsAndCalls isBlock b
+  | _ => 0
+
 /-- The jumps to one block, where those of a statement that one split has made are put together, the last split
 first, until none is left to put together. -/
 def families (jumps : Array Jump) : SameM (Array Jump) := do
@@ -6098,7 +6112,8 @@ elab_rules : tactic
         let found ← (#[jumps] ++ beside.map (·.2.2)).mapM Same.reachable
         modify fun s => { s with jumps := s.jumps.filter (·.1 != n) }
         let before := found.flatten.size
-        let together ← Same.families found.flatten
+        let size := (((env.find? n).bind (·.value?)).map (Same.splitsAndCalls blocks.contains)).getD 0
+        let together ← if size ≤ Same.smallBlock then Same.families found.flatten else pure found.flatten
         trace[svm.same] "{n}: {before} jumps of families, {together.size} after they are put together"
         let groups ← Same.byFlags together
         let some jumps := groups[0]? | continue
