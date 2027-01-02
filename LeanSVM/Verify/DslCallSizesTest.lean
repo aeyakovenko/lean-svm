@@ -38,6 +38,23 @@ def entry (input : Ptr) : SolanaM Unit :=
     if res.insnCount != stated.insnCount then throwError "{res.insnCount} {stated.insnCount}"
   | .error err, _ | _, .error err => throwError "does not certify: {err}"
 
+/-- No data: the buffer is still 8 bytes, since the certifier refuses a call with a buffer of 0. -/
+def noData : BoundCpiSpecExt (Fin 4) UInt64 Unit :=
+  .call (.account 3) 3 (fun _ _ _ => .nil)
+    (fun _ _ _ => .cons 1 false true (.cons 3 false false .nil)) (passed := some 16)
+
+example : noData.ixReserve = 8 := rfl
+
+theorem noData_sized : Handler.WellSized noData := Handler.call_sized
+
+def noDataEntry (input : Ptr) : SolanaM Unit :=
+  unroll_entry (Handler.signedClosesEntry authority.gate record 0 2 noData (input := input))
+
+#eval show Lean.Elab.Command.CommandElabM Unit from do
+  match LeanSVM.Compiler.compileEntrypointCertifiedStrict (← Lean.getEnv) ``noDataEntry with
+  | .ok res => if !res.lowerValid || res.heapBytes != 0 then throwError "{res.lowerValid} {res.heapBytes}"
+  | .error err => throwError "does not certify: {err}"
+
 /-! The length depends on the amount: it is refused, and the message says what to do. -/
 /--
 error: could not synthesize default value for parameter 'sizes' using tactics

@@ -133,7 +133,8 @@ elab "call_sizes" : tactic => withMainContext do
     | throwError "call_sizes: `passed` is not a literal"
   let num (n : Nat) := Syntax.mkNumLit (toString n)
   let reserve := 40 + 72 * (accounts + passed)
-  let ixReserve := (bytes + 7) / 8 * 8
+  -- at least 8: a call with no data still gets a buffer the certifier can bound
+  let ixReserve := max 8 ((bytes + 7) / 8 * 8)
   evalTactic (← `(tactic| exact
     { reserve := $(num reserve), ixReserve := $(num ixReserve), aligned := by decide, ixAligned := by decide
       ixFits := fun _ _ _ => (by decide : $(num bytes) ≤ $(num ixReserve))
