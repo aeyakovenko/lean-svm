@@ -865,6 +865,14 @@ theorem canonSpec_accPtr (xs : List SerializedAccSpec) (k : Nat) :
     accPtr ACC_MEM_LO (xs.map canonSpec) k = accPtr ACC_MEM_LO xs k := by
   simp only [accPtr, canonSpec_offset]
 
+private theorem canonSpec_pointerByte (xs : List SerializedAccSpec) (idEnd r : Nat) :
+    accPointerByte (xs.map canonSpec) idEnd r = accPointerByte xs idEnd r := by
+  unfold accPointerByte
+  simp only [List.getElem?_map, canonSpec_accPtr]
+  cases xs[(r - (idEnd + 7) / 8 * 8) / 8]? with
+  | none => rfl
+  | some sp => cases hd : sp.isDup <;> simp [canonSpec, hd]
+
 private theorem canonSpec_find (p off : UInt64) (xs : List SerializedAccSpec) :
     (List.range (xs.map canonSpec).length).find? (fun i => p == accPtr ACC_MEM_LO (xs.map canonSpec) i + off) =
       (List.range xs.length).find? (fun i => p == accPtr ACC_MEM_LO xs i + off) := by
@@ -1140,7 +1148,9 @@ theorem marshalCpiCalleeStateWith_view {pid : Pubkey} {mem : UInt64 → UInt8} {
                 · split
                   · exact (byteArrayRead_readByteArray { SvmState.empty with mem := mem } inv.dataPtr inv.dataLen.toNat
                       _ (by omega)).symm
-                  · rfl
+                  · split
+                    · rfl
+                    · rw [← canonSpec_pointerByte (txAccSpecs _ _ _), hCan, canonSpec_pointerByte]
         have hOrig := (canonSpec_origData (cpiCalleeAccSpecs mem inv)).symm.trans (hCan ▸ canonSpec_origData _)
         simp only [eraseCpiFrame, serializeTxWithLinkedCpi, serializeTxWithCpi, serializeTx]
         rw [hMem, hOrig]

@@ -368,6 +368,19 @@ def readAccsMem (c : Chain) (rel : Nat) : List (TxAccMeta × SerializedAccSpec) 
     else
       readAccsMem c (rel - spec.stride.toNat) rest
 
+/-- Byte `r` of the input past the program id, which ends at offset `idEnd` (SIMD-0449): zeros up to the next
+multiple of 8, then one `u64` for each instruction account, the address of that account's entry. A duplicate has the
+address of the original's entry. -/
+def accPointerByte (specs : List SerializedAccSpec) (idEnd r : Nat) : UInt8 :=
+  let start := (idEnd + 7) / 8 * 8
+  if r < start then 0
+  else
+    let k := (r - start) / 8
+    match specs[k]? with
+    | some spec =>
+      u64Byte (accPtr ACC_MEM_LO specs (if spec.isDup then spec.dupIdx.toNat else k)) ((r - start) % 8)
+    | none => 0
+
 /-- Pure Agave sBPF v1 serialized input memory image `[ACC_MEM_LO, ...)`. -/
 def serializeMem (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)
     (ix : ByteArray) (progId : Pubkey) : UInt64 → UInt8 :=
@@ -388,7 +401,7 @@ def serializeMem (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)
         byteArrayRead ix (r - (8 + totalAccs + 8))
       else if r < 8 + totalAccs + 8 + ix.size + 32 then
         pubkeyByte progId (r - (8 + totalAccs + 8 + ix.size))
-      else 0
+      else accPointerByte specs (8 + totalAccs + 8 + ix.size + 32) r
 
 /-- **Per-Transaction Serializer (`serializeTx`)**:
     Constructs a fresh `SvmState` from persistent `Chain` state `c`, resetting all per-transaction

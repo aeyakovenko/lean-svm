@@ -56,8 +56,9 @@ The model of those two programs also says this:
 
 Where the sources say Agave without a version, they mean 4.3.2, the crates in `svm-runner/Cargo.lock`, with the
 features active on mainnet on 2026-12-31: `syscall_parameter_address_restrictions`,
-`virtual_address_space_adjustments`, `account_data_direct_mapping` and `replace_spl_token_with_p_token` on (p-token
-replaced the old token program); `raise_cpi_nesting_limit_to_8` off.
+`virtual_address_space_adjustments`, `account_data_direct_mapping`, `direct_account_pointers_in_program_input` and
+`replace_spl_token_with_p_token` on (p-token replaced the old token program); `raise_cpi_nesting_limit_to_8` off.
+After the program id, the input holds the address of each account's entry, as on mainnet (SIMD-0449).
 
 A program's own theorems may assume more, and name it:
 

@@ -128,7 +128,7 @@ def marshalCpiCalleeMem (calleeProgId : Pubkey) (mem : UInt64 → UInt8)
         mem (inv.dataPtr + UInt64.ofNat (r - (8 + totalAccs + 8)))
       else if r < 8 + totalAccs + 8 + ixLen + 32 then
         pubkeyByte calleeProgId (r - (8 + totalAccs + 8 + ixLen))
-      else 0
+      else accPointerByte specs (8 + totalAccs + 8 + ixLen + 32) r
 
 /-- Exact Agave resolution & serialization bounds required for `marshalCpiCalleeState` to succeed. -/
 def CpiCalleeMarshalBounds (mem : UInt64 → UInt8) (inv : CpiInvocation) : Prop :=
