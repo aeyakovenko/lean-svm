@@ -1,7 +1,7 @@
 /-
   Examples.AccountPointers
   The pointers that follow the program id in the input (SIMD-0449): one address per instruction account.
-  `svm-runner/tests/account_pointers.rs` runs this program on LiteSVM; the `#guard`s below run it in the model.
+  `svm-runner/tests/account_pointers.rs` runs this program on LiteSVM. The `#guard`s below run it in the model.
 -/
 import LeanSVM
 import LeanSVM.Verify.Harness
@@ -41,7 +41,7 @@ private def tx (aLen ixLen : Nat) : HarnessTx :=
     accounts := [ a, { key := testPubkey 2, owner := program, data := zeros 27, isWritable := true }, a ]
     ixData := zeros ixLen }
 
--- Every padding between the program id and the pointers; `a` without data and with a length that needs padding.
+-- Every padding between the program id and the pointers. `a` without data and with a length that needs padding.
 #guard [0, 8, 13].all fun aLen => (List.range 9).all fun ixLen =>
   match (tx aLen ixLen).run reportThroughPointers with
   | .ok () s =>

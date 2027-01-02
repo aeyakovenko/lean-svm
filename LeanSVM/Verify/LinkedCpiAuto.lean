@@ -871,7 +871,9 @@ private theorem canonSpec_pointerByte (xs : List SerializedAccSpec) (idEnd r : N
   simp only [List.getElem?_map, canonSpec_accPtr]
   cases xs[(r - (idEnd + 7) / 8 * 8) / 8]? with
   | none => rfl
-  | some sp => cases hd : sp.isDup <;> simp [canonSpec, hd]
+  | some sp =>
+    cases hd : sp.isDup
+    all_goals simp [canonSpec, hd]
 
 private theorem canonSpec_find (p off : UInt64) (xs : List SerializedAccSpec) :
     (List.range (xs.map canonSpec).length).find? (fun i => p == accPtr ACC_MEM_LO (xs.map canonSpec) i + off) =
