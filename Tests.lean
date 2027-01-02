@@ -6,6 +6,7 @@ import LeanSVM.Verify.DslAutoTest
 import LeanSVM.Verify.DslReplayBoundTest
 import LeanSVM.Verify.DslUnrollDepthTest
 import LeanSVM.Verify.CpiStaleLengthTest
+import LeanSVM.Verify.ReplyCheckTest
 import LeanSVM.Verify.DslLoopTest
 import LeanSVM.Verify.DslMultiWriteTest
 import LeanSVM.Verify.DslGenericEntryTest
