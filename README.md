@@ -70,6 +70,8 @@ Lean 4 Monomorphic LCNF (`Lean.Compiler.LCNF.monoExt`)
       • Constant-return AND variable-return exit-block tail-merging (eliminates hot-path error spills!)
       • Balanced O(log2 N) binary-search switch dispatch (`switchDispatchPass`)
       • Formally verified constant-edge & dispatch jump threading (`jumpThreadPass`) with strict SSA unique-def & live-param safety guards
+      • Joined tests (`mergeTestPass`): `if (← pubkeyEq a b)` branches on each word, without a 0/1 value
+      • Loop inversion (`invertLoop?`): the test of a loop at its end, one jump less a round
    │
    ▼  LeanSVM.Compiler.RegAlloc
       • Loop-aware RPO block ordering + natural loop 10× use weighting

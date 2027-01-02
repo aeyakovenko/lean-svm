@@ -9,7 +9,7 @@
          algebraic & power-of-2 strength reduction, `VRange` ALU32→64 & mask elim, local ALU/load CSE,
          store-to-load forwarding, `sol_memset_` inline expansion, compare-branch fusion)
        - `checkJumpThreadStep` (`jumpThreadPass`: constant-edge threading & dispatch inlining)
-       - `checkDceStep` (`dcePass`: dead pure stmt & dead block-param elimination, preserving all side effects)
+       - `checkDceStep` (`dcePass`: dead pure stmt, unused syscall result & dead block-param elimination, preserving all side effects)
        - `checkCfgCleanupStep` (`cfgCleanupPass`: forwarding collapse, const/var-return tail merge, BFS pruning)
        - `checkSwitchDispatchStep` (`switchDispatchPass`: linear `==` chain → O(log N) balanced BST)
     5. End-to-end whole-program certified optimizer validation (`validateOptProgram`, `validateOptProgram_sound`)
@@ -612,7 +612,7 @@ def checkDceStepWith (get : BlockId → Option Block) (live : VReg → Bool) (f 
   (List.zip f.blocks.toList f'.blocks.toList).all fun (b, b') =>
     (b.id == b'.id) &&
     (b'.params.toList == b.params.toList.filter (live ·)) &&
-    decide (b'.stmts.toList = b.stmts.toList.filter (dceKeepStmtList live)) &&
+    decide (b'.stmts.toList = (b.stmts.toList.filter (dceKeepStmtList live)).map (dropUnusedResult live)) &&
     (b'.stmts.toList.all fun s => s.usedRegs.toList.all (live ·)) &&
     decide (b'.term = filterTermByLive get live b.term) &&
     (b'.term.usedRegs.toList.all (live ·))
@@ -921,12 +921,19 @@ theorem checkBlocksCFG_edge_arity (params : Array VReg) (blocks : List Block)
     exact ⟨tb, rfl, (beq_iff_eq.mp hEdges).symm⟩
 
 /-- Two statement runs end alike, with related states when both complete. -/
-private def StmtsAlike {σ : Type} (R : IRState → IRState → Prop) :
+def StmtsAlike {σ : Type} (R : IRState → IRState → Prop) :
     IRStmtsEnd σ → IRStmtsEnd σ → Prop
   | .ok st1 env1, .ok st2 env2 => env1 = env2 ∧ R st1 st2
   | .refused a, .refused b => a = b
   | .stuck, .stuck => True
   | _, _ => False
+
+private theorem usedRegs_dropUnusedResult (live : VReg → Bool) (s : Stmt) :
+    (dropUnusedResult live s).usedRegs = s.usedRegs := by
+  unfold dropUnusedResult
+  split
+  · split <;> rfl
+  · rfl
 
 private theorem runIRStmts_dce_sim {σ : Type} (P : Program) (sys : IRSyscallSem σ)
     (live : List VReg) (k : Nat) :
@@ -934,12 +941,13 @@ private theorem runIRStmts_dce_sim {σ : Type} (P : Program) (sys : IRSyscallSem
       VRegsAgreeOn live st1 st2 →
       (∀ s ∈ ss.filter (dceKeepStmtList live.contains), ∀ u ∈ s.usedRegs.toList, u ∈ live) →
       StmtsAlike (VRegsAgreeOn live) (runIRBlocks.runIRStmts P sys k ss st1 env)
-        (runIRBlocks.runIRStmts P sys k (ss.filter (dceKeepStmtList live.contains)) st2 env) := by
+        (runIRBlocks.runIRStmts P sys k
+          ((ss.filter (dceKeepStmtList live.contains)).map (dropUnusedResult live.contains)) st2 env) := by
   intro ss
   induction ss with
   | nil =>
     intro st1 st2 env hAgree _
-    rw [List.filter_nil, runIRStmts_nil, runIRStmts_nil]
+    rw [List.filter_nil, List.map_nil, runIRStmts_nil, runIRStmts_nil]
     exact ⟨rfl, hAgree⟩
   | cons s rest ih =>
     intro st1 st2 env hAgree hUses
@@ -975,34 +983,51 @@ private theorem runIRStmts_dce_sim {σ : Type} (P : Program) (sys : IRSyscallSem
         hUses s (by rw [hFilt]; exact List.mem_cons_self ..)
       have hRestUses : ∀ x ∈ rest.filter (dceKeepStmtList live.contains), ∀ u ∈ x.usedRegs.toList, u ∈ live :=
         fun x hx => hUses x (by rw [hFilt]; exact List.mem_cons_of_mem _ hx)
-      rw [hFilt]
+      rw [hFilt, List.map_cons]
       cases s with
       | syscall dst? sym args =>
         have hArgs : evalCallArgs st1 args = evalCallArgs st2 args :=
           evalCallArgs_agreeOn live args st1 st2 hAgree (by simpa [Stmt.usedRegs] using hsUses)
         have hMemEq : st1.mem = st2.mem := hAgree.1
-        have hAgreeAfter : ∀ (rv : UInt64) (mem1 : UInt64 → UInt8),
-            VRegsAgreeOn live
-              (match dst? with | some d => (st1.setMem mem1).setVReg d rv | none => st1.setMem mem1)
-              (match dst? with | some d => (st2.setMem mem1).setVReg d rv | none => st2.setMem mem1) := by
-          intro rv mem1
-          cases dst? with
-          | none => exact ⟨rfl, hAgree.2.1, hAgree.2.2.1, hAgree.2.2.2⟩
-          | some d =>
+        cases dst? with
+        | none =>
+          unfold runIRBlocks.runIRStmts dropUnusedResult; dsimp only
+          rw [← hArgs, ← hMemEq]
+          cases sys.call sym (evalCallArgs st1 args) st1.mem env with
+          | none => trivial
+          | some res => exact ih _ _ res.2.2 ⟨rfl, hAgree.2⟩ hRestUses
+        | some d =>
+          have hAgreeKept : ∀ (rv : UInt64) (mem1 : UInt64 → UInt8),
+              VRegsAgreeOn live ((st1.setMem mem1).setVReg d rv) ((st2.setMem mem1).setVReg d rv) := by
+            intro rv mem1
             refine ⟨rfl, hAgree.2.1, hAgree.2.2.1, fun u hu => ?_⟩
             by_cases heq : u = d
             · subst heq; simp
             · simp [heq, hAgree.2.2.2 u hu]
-        unfold runIRBlocks.runIRStmts; dsimp only
-        rw [← hArgs, ← hMemEq]
-        cases hCall : sys.call sym (evalCallArgs st1 args) st1.mem env with
-        | none => trivial
-        | some res =>
-          rcases res with ⟨rv, mem1, env1⟩
-          dsimp only
-          cases dst? with
-          | none => exact ih _ _ env1 (hAgreeAfter rv mem1) hRestUses
-          | some d => exact ih _ _ env1 (hAgreeAfter rv mem1) hRestUses
+          have hAgreeDropped : d ∉ live → ∀ (rv : UInt64) (mem1 : UInt64 → UInt8),
+              VRegsAgreeOn live ((st1.setMem mem1).setVReg d rv) (st2.setMem mem1) := by
+            intro hd rv mem1
+            refine ⟨rfl, hAgree.2.1, hAgree.2.2.1, fun u hu => ?_⟩
+            have hne : u ≠ d := fun heq => hd (heq ▸ hu)
+            rw [IRState.setVReg_ne _ _ _ _ hne]
+            exact hAgree.2.2.2 u hu
+          by_cases hd : d ∈ live
+          · have hKeepDst : dropUnusedResult live.contains (.syscall (some d) sym args) =
+                .syscall (some d) sym args := by simp [dropUnusedResult, hd]
+            rw [hKeepDst]
+            unfold runIRBlocks.runIRStmts; dsimp only
+            rw [← hArgs, ← hMemEq]
+            cases sys.call sym (evalCallArgs st1 args) st1.mem env with
+            | none => trivial
+            | some res => exact ih _ _ res.2.2 (hAgreeKept res.1 res.2.1) hRestUses
+          · have hDropDst : dropUnusedResult live.contains (.syscall (some d) sym args) =
+                .syscall none sym args := by simp [dropUnusedResult, hd]
+            rw [hDropDst]
+            unfold runIRBlocks.runIRStmts; dsimp only
+            rw [← hArgs, ← hMemEq]
+            cases sys.call sym (evalCallArgs st1 args) st1.mem env with
+            | none => trivial
+            | some res => exact ih _ _ res.2.2 (hAgreeDropped hd res.1 res.2.1) hRestUses
       | call dst? lbl args =>
         have hArgMap : args.toList.map st1.vregs = args.toList.map st2.vregs := by
           apply List.map_congr_left
@@ -1026,7 +1051,7 @@ private theorem runIRStmts_dce_sim {σ : Type} (P : Program) (sys : IRSyscallSem
             by_cases heq : u = d
             · subst heq; simp
             · simp [heq, hAgree.2.2.2 u hu]
-        unfold runIRBlocks.runIRStmts; dsimp only
+        unfold dropUnusedResult runIRBlocks.runIRStmts; dsimp only
         cases hF : findHelper? P.helpers.toList lbl with
         | none => trivial
         | some hf =>
@@ -1066,7 +1091,7 @@ private theorem runIRStmts_dce_sim {σ : Type} (P : Program) (sys : IRSyscallSem
           by_cases ht : u = t
           · subst ht; simp [hw]
           · simp [hw, ht, hAgree.2.2.2 u hu]
-        unfold runIRBlocks.runIRStmts; dsimp only
+        unfold dropUnusedResult runIRBlocks.runIRStmts; dsimp only
         cases hF : findHelper? P.helpers.toList lbl with
         | none => trivial
         | some hf =>
@@ -1085,7 +1110,7 @@ private theorem runIRStmts_dce_sim {σ : Type} (P : Program) (sys : IRSyscallSem
       | load _ _ _ _ | store _ _ _ _ | storeImm _ _ _ _ | loadStack _ _ _ | storeStack _ _ _
       | storeStackImm _ _ _ | stackAddr _ _ | rodataLoad _ _ _ _ _ | alloc _ _ =>
         have hAg := evalIRStmt_agreeOn live _ st1 st2 hAgree hsUses
-        unfold runIRBlocks.runIRStmts; dsimp only
+        unfold dropUnusedResult runIRBlocks.runIRStmts; dsimp only
         cases h1 : evalIRStmt _ st1 with
         | none =>
           rw [h1] at hAg
@@ -1202,8 +1227,9 @@ theorem checkDceStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Func) (li
         have hSUses' : ∀ s ∈ b1.stmts.toList.filter (dceKeepStmtList live.contains),
             ∀ u ∈ s.usedRegs.toList, u ∈ live := by
           intro s hs u hu
-          rw [← hBStmts] at hs
-          exact List.contains_iff_mem.mp (hSUses s hs u hu)
+          have hs' : dropUnusedResult live.contains s ∈ b2.stmts.toList := by
+            rw [hBStmts]; exact List.mem_map_of_mem hs
+          exact List.contains_iff_mem.mp (hSUses _ hs' u (by rwa [usedRegs_dropUnusedResult]))
         have hTUses' : ∀ u ∈ (filterTermByLive (findBlock? f.blocks.toList) live.contains b1.term).usedRegs.toList, u ∈ live := by
           intro u hu
           rw [← hBTerm] at hu
@@ -1214,7 +1240,7 @@ theorem checkDceStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Func) (li
         rw [hBStmts]
         cases hRun1 : runIRBlocks.runIRStmts P sys k b1.stmts.toList st1 env <;>
           cases hRun2 : runIRBlocks.runIRStmts P sys k
-            (b1.stmts.toList.filter (dceKeepStmtList live.contains)) st2 env <;>
+            ((b1.stmts.toList.filter (dceKeepStmtList live.contains)).map (dropUnusedResult live.contains)) st2 env <;>
           simp only [hRun1, hRun2, StmtsAlike] at hStmtsSim
         case refused.refused => cases hStmtsSim; rfl
         case stuck.stuck => rfl
@@ -1403,7 +1429,7 @@ private theorem evalCallArgs_agreeOutside (dead : List VReg) (args : Array VReg)
   simp only [Prod.mk.injEq]
   exact ⟨hElem 0, hElem 1, hElem 2, hElem 3, hElem 4⟩
 
-private theorem runIRStmts_agreeOutside {σ : Type} (P : Program) (sys : IRSyscallSem σ)
+theorem runIRStmts_agreeOutside {σ : Type} (P : Program) (sys : IRSyscallSem σ)
     (dead : List VReg) (k : Nat) :
     ∀ (ss : List Stmt) (st1 st2 : IRState) (env : σ),
       VRegsAgreeOutside dead st1 st2 →
@@ -2883,7 +2909,7 @@ private theorem eval_dispatchBlock {σ : Type} (P : Program) (sys : IRSyscallSem
           rw [hPL, hTm] at hDisp; cases hDisp
   · cases hDisp
 
-private theorem bindParallelVals_eq_of_mem (qs : List VReg) (vs : List UInt64) (st1 st2 : IRState)
+theorem bindParallelVals_eq_of_mem (qs : List VReg) (vs : List UInt64) (st1 st2 : IRState)
     (hLen : qs.length = vs.length) (u : VReg) (hu : u ∈ qs) :
     (bindParallelVals st1 (qs.zip vs)).vregs u = (bindParallelVals st2 (qs.zip vs)).vregs u := by
   induction qs generalizing vs st1 st2 with

@@ -14,6 +14,7 @@
   10. Dead Code & Dead Block-Parameter Elimination (DCE) + Interprocedural Dead Helper Elimination
   11. Tail Merging (deduplicates identical error-exit blocks -> slashes `.so` binary size!)
   12. Unreachable block & forwarding-trampoline pruning + `O(log N)` binary-search switch dispatch
+  13. Loop inversion (the test of a loop at its end: one jump less a round)
 -/
 import LeanSVM.Compiler.IR
 import LeanSVM.SBPF.Peephole
@@ -954,7 +955,20 @@ def dceKeepStmt (used : Std.HashSet VReg) (s : Stmt) : Bool :=
 def dceFilterStmts (used : Std.HashSet VReg) (stmts : Array Stmt) : Array Stmt :=
   stmts.filter (dceKeepStmt used)
 
-/-- Dead Code & Dead Block-Parameter Elimination. -/
+/-- A syscall whose result is never read keeps its effects and loses the result register, so that `CodeGen` emits no
+    move out of `r0` for it. -/
+def dropUnusedResult (live : VReg → Bool) (s : Stmt) : Stmt :=
+  match s with
+  | .syscall (some d) sym args => if live d then s else .syscall none sym args
+  | _ => s
+
+/-- Does `dropUnusedResult` change `s`? -/
+def hasUnusedResult (live : VReg → Bool) (s : Stmt) : Bool :=
+  match s with
+  | .syscall (some d) _ _ => !live d
+  | _ => false
+
+/-- Dead Code, Unused Syscall Result & Dead Block-Parameter Elimination. -/
 private def dcePass (f : Func) : Func × Bool := Id.run do
   let mut used : Std.HashSet VReg := {}
   for blk in f.blocks do
@@ -1013,8 +1027,9 @@ private def dcePass (f : Func) : Func × Bool := Id.run do
       | other => other
     if newTerm != blk.term then changed := true
     let kept := dceFilterStmts used blk.stmts
-    if kept.size != blk.stmts.size then changed := true
-    newBlocks := newBlocks.push { blk with params := newParams, stmts := kept, term := newTerm }
+    if kept.size != blk.stmts.size || kept.any (hasUnusedResult used.contains) then changed := true
+    newBlocks := newBlocks.push
+      { blk with params := newParams, stmts := kept.map (dropUnusedResult used.contains), term := newTerm }
   return ({ f with blocks := newBlocks }, changed)
 
 /-- Tail Merging + Forwarding-Trampoline Collapse + Unreachable Block Pruning.
@@ -1348,6 +1363,116 @@ private def jumpThreadPass (f : Func) : Func × Bool := Id.run do
     newBlocks := newBlocks.push { blk with term := t' }
   return ({ f with blocks := newBlocks }, changed)
 
+/-- `args` with each register renamed, by way of the list, which the kernel can compute. -/
+def mapRegs (s : VReg → VReg) (args : Array VReg) : Array VReg := (args.toList.map s).toArray
+
+/-- Rename the registers a terminator reads. -/
+def Term.mapUses (s : VReg → VReg) : Term → Term
+  | .jmp t a                     => .jmp t (mapRegs s a)
+  | .br c t ta e ea              => .br (s c) t (mapRegs s ta) e (mapRegs s ea)
+  | .brCmp op l r t ta e ea      => .brCmp op (s l) (s r) t (mapRegs s ta) e (mapRegs s ea)
+  | .brCmpImm op l imm t ta e ea => .brCmpImm op (s l) imm t (mapRegs s ta) e (mapRegs s ea)
+  | .ret v                       => .ret (s v)
+  | .unreach                     => .unreach
+  | .retTagWord t w              => .retTagWord (s t) (s w)
+
+/-- The register that the edge `args` passes to the block parameter `v`; `v` itself for any other. -/
+def edgeArg (params args : Array VReg) (v : VReg) : VReg :=
+  match (params.toList.zip args.toList).find? (fun p => p.1 == v) with
+  | some (_, a) => a
+  | none => v
+
+/-- Blocks that a path from block 0 reaches without entering `skip`. -/
+private def reachableWithout (f : Func) (skip : BlockId) : Std.HashSet BlockId := Id.run do
+  let mut succs : Std.HashMap BlockId (Array BlockId) := {}
+  for b in f.blocks do succs := succs.insert b.id b.term.succs
+  if skip == 0 then return {}
+  let mut seen : Std.HashSet BlockId := ({} : Std.HashSet BlockId).insert 0
+  let mut queue : Array BlockId := #[0]
+  for i in [0:f.blocks.size + 1] do
+    if let some b := queue[i]? then
+      for s in succs.getD b #[] do
+        if s != skip && !seen.contains s then
+          seen := seen.insert s
+          queue := queue.push s
+  return seen
+
+/-- `a` is `p` itself, or the end of block `b` where `p` was last read to compute `a`: then the two can
+    share a machine register, and the edge that passes `a` for `p` costs no move. -/
+private def updatesInPlace (b : Block) (p a : VReg) : Bool :=
+  a == p ||
+  match b.stmts.toList.dropWhile (fun s => !s.defRegs.contains a) with
+  | .binImm _ _ l _ :: rest =>
+    l == p && !b.term.usedRegs.contains p && rest.all (fun s => !s.usedRegs.contains p)
+  | _ => false
+
+/-- Test the condition of a loop at its end. The header `H(ps)` has no statements and ends in a branch;
+    a block of the loop that jumps back to `H` takes the branch itself, so a round runs one jump less.
+
+    The loop reads `ps`, which that block no longer sets, so each target of `H` first takes the values
+    it needs as parameters of its own. The three steps, for the validator: (1) add those parameters,
+    unused: `dcePass` backwards; (2) read them in place of `ps`: a copy, as in `forwardOptPass`; (3) put
+    the branch of `H` in place of the jump back (`checkInlineTestStep`).
+
+    Only where the block after the jump is a target of `H` and the loop updates its values in place;
+    elsewhere the branch would need a jump or moves next to it and a round would not get shorter. -/
+private def invertLoop? (f : Func) (h : Block) : Option (Func × Func × Func) := Id.run do
+  let targets := h.term.succs
+  if h.id == 0 || !h.stmts.isEmpty || targets.size != 2 || targets.contains h.id then return none
+  let outside := reachableWithout f h.id
+  let others := f.blocks.filter (·.id != h.id)
+  let usedIn (b : Block) (p : VReg) : Bool :=
+    b.term.usedRegs.contains p || b.stmts.any (·.usedRegs.contains p)
+  let carried := h.params.filter fun p => others.any (usedIn · p)
+  let mut backs : Std.HashSet BlockId := {}
+  for i in [0:f.blocks.size] do
+    let b := f.blocks[i]!
+    if let .jmp t args := b.term then
+      let next := (f.blocks[i + 1]?).map (·.id)
+      if t == h.id && b.id != h.id && !outside.contains b.id && targets.any (some · == next) &&
+          (carried.all fun p => updatesInPlace b p (edgeArg h.params args p)) then
+        backs := backs.insert b.id
+  if backs.isEmpty then return none
+
+  -- A target gets the values used in the blocks that are reached only through it.
+  let mut nextVReg := f.nextVReg
+  let mut added : Std.HashMap BlockId (Array (VReg × VReg)) := {}
+  let mut renames : Std.HashMap BlockId (Std.HashMap VReg VReg) := {}
+  for x in targets do
+    let preds := f.blocks.foldl (fun n b => n + (b.term.succs.filter (· == x)).size) 0
+    if preds == 1 then
+      let notBelow := reachableWithout f x
+      let below := others.filter (fun b => !notBelow.contains b.id)
+      let mut pairs : Array (VReg × VReg) := #[]
+      for p in carried do
+        if below.any (usedIn · p) then
+          pairs := pairs.push (p, nextVReg)
+          nextVReg := nextVReg + 1
+      added := added.insert x pairs
+      for b in below do renames := renames.insert b.id (Std.HashMap.ofList pairs.toList)
+  if others.any (fun b => carried.any fun p => usedIn b p && !(renames.getD b.id {}).contains p) then
+    return none
+
+  let extra (x : BlockId) (args : Array VReg) := args ++ (added.getD x #[]).map (·.1)
+  let term1 := match h.term with
+    | .br c t ta e ea => .br c t (extra t ta) e (extra e ea)
+    | .brCmp op l r t ta e ea => .brCmp op l r t (extra t ta) e (extra e ea)
+    | .brCmpImm op l imm t ta e ea => .brCmpImm op l imm t (extra t ta) e (extra e ea)
+    | other => other
+  let f1 := { f with nextVReg, blocks := f.blocks.map fun b =>
+    if b.id == h.id then { b with term := term1 }
+    else { b with params := b.params ++ (added.getD b.id #[]).map (·.2) } }
+  let f2 := { f1 with blocks := f1.blocks.map fun b =>
+    match renames.get? b.id with
+    | some m => { b with stmts := b.stmts.map (substStmt m), term := substTerm m b.term }
+    | none => b }
+  let f3 := { f2 with blocks := f2.blocks.map fun b =>
+    match b.term with
+    | .jmp _ args =>
+      if backs.contains b.id then { b with term := term1.mapUses (edgeArg h.params args) } else b
+    | _ => b }
+  return some (f1, f2, f3)
+
 /-- Tag identifying each individual optimization pass run inside `optimizeFunc`. -/
 inductive OptPassKind where
   | forwardOpt
@@ -1355,6 +1480,10 @@ inductive OptPassKind where
   | dce
   | cfgCleanup
   | switchDispatch
+  /-- Unused block parameters and the arguments for them, added (`dce` from `after` to `before`). -/
+  | addParams
+  /-- The branch of an empty block in place of a jump to it. -/
+  | inlineTest
   deriving Repr, BEq, DecidableEq, Inhabited
 
 /-- Recorded single pass step `(kind, before, after)` for certified optimization validation. -/
@@ -1364,18 +1493,44 @@ structure OptStep where
   after  : Func
   deriving Repr, Inhabited
 
-/-- Run all IR optimization passes to a fixed point (bounded to 12 iterations),
-    recording every pass step `(kind, before, after)` for translation validation (`OptimizeProofs`). -/
-def optimizeFuncWithTrace (f : Func) : Func × List OptStep := Id.run do
+/-- A block that only jumps to an empty test, and is the only one that does, takes the test itself.
+
+    Lean compiles `if (← helper) then ..` to a join `J(p)` that jumps to a block of its own for the test
+    of `p`. `jumpThreadPass` can thread the edges of `J` only when the test is in `J`. -/
+private def mergeTestPass (f : Func) : Func × Bool := Id.run do
+  let mut preds : Std.HashMap BlockId Nat := {}
+  let mut tests : Std.HashMap BlockId Term := {}
+  for b in f.blocks do
+    for s in b.term.succs do preds := preds.insert s (preds.getD s 0 + 1)
+    if b.id != 0 && b.params.isEmpty && b.stmts.isEmpty && b.term.succs.size == 2 &&
+        !b.term.succs.contains b.id then
+      tests := tests.insert b.id b.term
+  let mut changed := false
+  let mut blocks : Array Block := Array.emptyWithCapacity f.blocks.size
+  for b in f.blocks do
+    let mut b' := b
+    if let .jmp t #[] := b.term then
+      if let some test := tests.get? t then
+        if t != b.id && preds.getD t 0 == 1 then
+          b' := { b with term := test.mapUses (edgeArg #[] #[]) }
+          changed := true
+    blocks := blocks.push b'
+  return ({ f with blocks }, changed)
+
+/-- The scalar and CFG passes to a fixed point (bounded to 12 iterations), with every step. -/
+private def optimizeRounds (f : Func) : Func × Array OptStep := Id.run do
   let mut cur := f
   let mut steps : Array OptStep := #[]
   for _ in [0:12] do
     let (f1, c1) := forwardOptPass cur
     let cur1 := if c1 then f1 else cur
     if c1 then steps := steps.push ⟨.forwardOpt, cur, cur1⟩
-    let (f2, c2) := jumpThreadPass cur1
-    let cur2 := if c2 then f2 else cur1
-    if c2 then steps := steps.push ⟨.jumpThread, cur1, cur2⟩
+    let (fm, cm) := mergeTestPass cur1
+    let curm := if cm then fm else cur1
+    if cm then steps := steps.push ⟨.inlineTest, cur1, curm⟩
+    let (f2, c2) := jumpThreadPass curm
+    let cur2 := if c2 then f2 else curm
+    if c2 then steps := steps.push ⟨.jumpThread, curm, cur2⟩
     let (f3, c3) := dcePass cur2
     let cur3 := if c3 then f3 else cur2
     if c3 then steps := steps.push ⟨.dce, cur2, cur3⟩
@@ -1383,7 +1538,28 @@ def optimizeFuncWithTrace (f : Func) : Func × List OptStep := Id.run do
     let cur4 := if c4 then f4 else cur3
     if c4 then steps := steps.push ⟨.cfgCleanup, cur3, cur4⟩
     cur := cur4
-    if !c1 && !c2 && !c3 && !c4 then break
+    if !c1 && !cm && !c2 && !c3 && !c4 then break
+  return (cur, steps)
+
+/-- `invertLoop?` on every block of `f` that can be the header of a loop. -/
+private def invertLoops (f : Func) : Func × Array OptStep := Id.run do
+  let mut cur := f
+  let mut steps : Array OptStep := #[]
+  for bid in f.blocks.map (·.id) do
+    if let some h := cur.blocks.find? (·.id == bid) then
+      if let some (f1, f2, f3) := invertLoop? cur h then
+        steps := steps ++ #[⟨.addParams, cur, f1⟩, ⟨.forwardOpt, f1, f2⟩, ⟨.inlineTest, f2, f3⟩]
+        cur := f3
+  return (cur, steps)
+
+/-- Run all IR optimization passes, recording every pass step `(kind, before, after)` for translation
+    validation (`OptimizeProofs`): the passes of `optimizeRounds`, once more if a loop was inverted, then
+    the switch dispatch. -/
+def optimizeFuncWithTrace (f : Func) : Func × List OptStep := Id.run do
+  let (f1, steps1) := optimizeRounds f
+  let (f2, steps2) := invertLoops f1
+  let (cur, steps3) := if steps2.isEmpty then (f1, #[]) else optimizeRounds f2
+  let mut steps := steps1 ++ steps2 ++ steps3
   let (fSw, cSw) := switchDispatchPass cur
   if cSw then
     steps := steps.push ⟨.switchDispatch, cur, fSw⟩
