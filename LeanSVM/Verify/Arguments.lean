@@ -12,11 +12,11 @@ arguments DepositArgs where
   owner : pubkey
 ```
 
-The fields follow each other from byte 1, after the opcode; `@ n` puts one elsewhere. The types are `u8`, `u64` and
+The fields follow each other from byte 1, after the opcode, and `@ n` puts one elsewhere. The types are `u8`, `u64` and
 `pubkey`, and `u64[8]` is an array. The command gives, under `DepositArgs`:
 
-* `len`: the length of the data, which is where the last field ends;
-* `amountOff`: where a field starts;
+* `len`: the length of the data, which is where the last field ends.
+* `amountOff`: where a field starts.
 * `arg.amount`: the query that a handler reads the field with. It is `Query.arg` (`Query.argByteAt`, `argPubkey`) at
   that number, and it is an error to use it in a handler that does not ask for that many bytes. The elements of an
   array are `arg.price0`, `arg.price1`, and so on.

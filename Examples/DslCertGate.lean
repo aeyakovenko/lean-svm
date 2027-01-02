@@ -110,7 +110,8 @@ arguments GateSplArgs where
   amount : u64 @ 0
 
 /-- Two records and a `TransferChecked` that the user signed. -/
-@[inline] def gateSplHandler (now : UInt64) : Handler 2 (Fin 7) GateSplArgs.len (UInt64 × UInt64 × UInt64) (UInt64 × UInt64) where
+@[inline] def gateSplHandler (now : UInt64) :
+    Handler 2 (Fin 7) GateSplArgs.len (UInt64 × UInt64 × UInt64) (UInt64 × UInt64) where
   targets  := vec2 0 1
   specs    := [(0, gateStateSpec), (1, gateStateSpec), (5, { signer := true })]
   distinct := [(0, 1)]

@@ -1539,7 +1539,7 @@ private def byteReads : List Name :=
 
 /-- A declaration of `Audit` must not read the instruction data at a literal offset of a call that declares its
 `arguments` (`lean-svm#246`): it names the field. Byte 0, the opcode, may be read where no field is. This looks for
-`byteArrayRead.. d.ix n` as written; it is a rule about what the page says, not a proof that no byte is read. -/
+`byteArrayRead.. d.ix n` as written. It is a rule about what the page says, not a proof that no byte is read. -/
 private def argumentErrors (env : Environment) (pfx : Name) (auditConsts : Array Name) :
     CommandElabM (Array String) := do
   let calls := Svm.Arguments.callExt.getState env

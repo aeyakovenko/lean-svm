@@ -21,7 +21,9 @@ arguments PayArgs where
 svm_call Pay accounts Impl.Pay arguments PayArgs entry Program.entry opcode 1
 
 def Start : Prop := ∀ d : Pay, byteArrayReadU64 d.ix 1 ≠ 0
-def Element : Prop := ∀ d : Pay, let x := d.ix; byteArrayReadU64 x 18 ≠ 0
+def Element : Prop := ∀ d : Pay,
+  let x := d.ix
+  byteArrayReadU64 x 18 ≠ 0
 def Inside : Prop := ∀ d : Pay, byteArrayRead d.ix 3 ≠ 0
 def Outside : Prop := ∀ d : Pay, byteArrayRead d.ix 40 ≠ 0
 def Allowed : Prop := ∀ d : Pay, d.amount ≠ 0 → d.price 1 ≠ 0 → d.DataComplete → byteArrayRead d.ix 0 = 1
