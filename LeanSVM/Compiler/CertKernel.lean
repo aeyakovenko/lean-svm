@@ -533,11 +533,21 @@ private def newestLibrary (dir : System.FilePath) : IO (Option IO.FS.SystemTime)
         if compare newest built == .lt then newest := built
   return some newest
 
+/-- Whether a process that failed has not ended by itself with an error: it was killed, or it crashed. `lean` ends with
+1 where a proof or the kernel fails, and also after an internal panic, such as running out of memory. -/
+private def crashed (out : IO.Process.Output) : Bool :=
+  out.exitCode != 1 || 1 < ((out.stdout ++ out.stderr).splitOn "INTERNAL PANIC").length
+
 /-- Compiles the module `name`. Where one of its comparisons with the source reaches the limit of `segment`
 statements, that theorem is proved by a chain of modules, one process each, and the module then composes them. A
 segment starts when the one before has written the goals that it leaves open, so the two run side by side; no third
-one starts before the first of them is done. Each segment of a proof is made with the same attempt; if one fails, all
-of them are made again with the next. -/
+one starts before the first of them is done. Each segment of a proof is made with the same attempt; if one fails with an
+error, all of them are made again with the next. If one is killed or crashes, no other attempt is made, which could
+not cure that: `--resume` goes on from there.
+
+A segment that fails is seen when the next one has written its goals or ended. The one at work is then waited for, not
+killed: `lake` has `lean` as a child of its own, and killing both would take a process group of their own, which an
+interrupt at the terminal would then not reach. -/
 private partial def compileSegmented (dir : System.FilePath) (header : String)
     (compile : String → Array String → IO IO.Process.Output) (segment : Nat) (reusable : Option IO.FS.SystemTime)
     (reused : IO.Ref Nat) (name : String) (depth : Nat := 0) : IO IO.Process.Output := do
@@ -552,7 +562,9 @@ private partial def compileSegmented (dir : System.FilePath) (header : String)
     else compile name limit
   if out.exitCode == 0 then return out
   let some (theorem', first) := CertSegments.overLimit? (out.stdout ++ out.stderr) | return out
-  IO.FS.writeFile record s!"svm_same: over the limit of svm_same.segment in {theorem'}, attempt {first}"
+  let found (attempt : Nat) :=
+    IO.FS.writeFile record s!"svm_same: over the limit of svm_same.segment in {theorem'}, attempt {attempt}"
+  found first
   let short := (theorem'.splitOn ".").getLast!
   let text ← IO.FS.readFile (file name)
   let parts ← match CertSegments.split text short with
@@ -573,6 +585,8 @@ private partial def compileSegmented (dir : System.FilePath) (header : String)
     if out.exitCode != 0 then return out
   let mut failed := out
   for attempt in [first:3] do
+    -- A resumed run starts with the attempt that was reached.
+    found attempt
     let state := dir / s!"{prefix'}_{attempt}"
     let options := limit ++ #[s!"-Dweak.svm_same.segmentState={state}", "-Dweak.svm_same.segmentSplit=true",
       s!"-Dweak.svm_same.attempt={attempt}"]
@@ -583,7 +597,10 @@ private partial def compileSegmented (dir : System.FilePath) (header : String)
     let mut k := 1
     -- Once one segment is made again, so are all after it.
     let mut reuse := reusable
-    let mut refused : Option IO.Process.Output := none
+    -- The first segment that failed, or the first that was killed or crashed, if one was.
+    let mut refused : Option (Nat × IO.Process.Output) := none
+    let worse (old : Option (Nat × IO.Process.Output)) (i : Nat) (out : IO.Process.Output) :=
+      if out.exitCode == 0 || old.any (fun (_, o) => crashed o || !crashed out) then old else some (i, out)
     repeat
       let module := s!"{prefix'}_{attempt}_{k}"
       -- The segment writes these two if it stops.
@@ -613,8 +630,7 @@ private partial def compileSegmented (dir : System.FilePath) (header : String)
         while !(← IO.hasFinished task) && !(← (olean goals).pathExists) do IO.sleep 200
       -- At most two at work: the one before has to end first.
       if let some task := before then
-        let out ← IO.ofExcept task.get
-        if out.exitCode != 0 then refused := some out
+        refused := worse refused (k - 1) (← IO.ofExcept task.get)
       before := this
       segments := segments.push module
       -- A segment that is done without goals left has proved the rest.
@@ -623,18 +639,21 @@ private partial def compileSegmented (dir : System.FilePath) (header : String)
         | none => pure true
       if ended then
         if let some task := this then
-          let out ← IO.ofExcept task.get
-          if out.exitCode != 0 then refused := some out
+          refused := worse refused k (← IO.ofExcept task.get)
           before := none
       if refused.isSome || (ended && !(← (olean goals).pathExists)) then break
       opened := some goals
       k := k + 1
     -- No segment is left at work, and every one that was started must have passed.
     if let some task := before then
-      let out ← IO.ofExcept task.get
-      if out.exitCode != 0 && refused.isNone then refused := some out
+      refused := worse refused (segments.size) (← IO.ofExcept task.get)
     match refused with
-    | some out => failed := out
+    | some (i, out) =>
+      if crashed out then
+        IO.println s!"{theorem'}: segment {i}, attempt {attempt}, was killed or crashed (exit code {out.exitCode}), \
+          so no other attempt is made. Run again with `--written {dir} --resume` to go on from there"
+        return out
+      failed := out
     | none =>
       IO.FS.writeFile (file name) (CertSegments.composed parts header short pre segments.toList)
       return ← compileSegmented dir header compile segment reusable reused name (depth + 1)
