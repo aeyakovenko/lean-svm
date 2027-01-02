@@ -1457,28 +1457,58 @@ private partial def apps : MonoCode → List (Lean.Name × List MonoAtom)
   | .cases _ alts d => alts.flatMap (fun (_, _, b) => apps b) ++ (d.map apps).getD []
   | _ => []
 
-/-- A copy of `StepLoop.steps` for one body, when that body is a single call: the signature of the copy
-and its source, written with the variables `a0`, `a1`, ... of its parameters. -/
+/-- The source of an argument that is a parameter, a constant, or a sum or difference of such: its text,
+with `name` for parameter `i`, and the parameters that it reads. -/
+private partial def argumentSource (params : List MonoVar) (defs : Defs) (name : Nat → String) :
+    MonoAtom → Option (String × List Nat)
+  | .lit (.uint64 n) => some (s!"({n} : _root_.UInt64)", [])
+  | .var v => match params.idxOf? v with
+    | some i => some (name i, [i])
+    | none => match defs.lookup v with
+      | some (.atom a) => argumentSource params defs name a
+      | some (.app f [x, y]) => do
+        unless f == `UInt64.add || f == `UInt64.sub do none
+        let (x, px) ← argumentSource params defs name x
+        let (y, py) ← argumentSource params defs name y
+        some (s!"(_root_.{f} {x} {y})", px ++ py)
+      | _ => none
+  | _ => none
+
+/-- A copy of `StepLoop.steps` for one body, when that body is a single call whose arguments are
+parameters, constants, and sums and differences of them: the signature of the copy and its source,
+written with the variables `a0`, `a1`, ... of its parameters. -/
 private def stepsCopy (own : List Own) (d : MonoDecl) : Option (Sig × String × String) := do
   unless (toString d.name).startsWith "LeanSVM.Verify.StepLoop.steps._at_." do none
   -- The captured variables, the index, the bound and the state.
   let words := d.params.length - 1
-  let [(t, _), (f, xs), (a, _), (self, _)] := apps d.body | none
-  unless t == `UInt64.decLt && a == `UInt64.add && self == d.name && 2 ≤ words do none
+  let calls := (apps d.body).filter fun (f, _) => f != `UInt64.add && f != `UInt64.sub
+  let [(t, _), (f, xs), (self, _)] := calls | none
+  unless t == `UInt64.decLt && self == d.name && 2 ≤ words do none
   let o ← own.find? (·.name == f)
   unless o.sig.monadic && o.sig.result.isNone && xs.length == o.sig.words + 1 do none
-  let places ← (xs.take o.sig.words).mapM fun
+  let j := words - 2
+  -- What is defined above the call: another branch can use the same variable.
+  let [(defs, _)] := selfCallsAt f [] d.body | none
+  let arguments (index : String) := (xs.take o.sig.words).mapM <|
+    argumentSource (d.params.take words) defs fun i => if i == j then index else s!"a{i}"
+  let read ← arguments "x"
+  -- The place of a parameter that is an argument as it is.
+  let places := (xs.take o.sig.words).map fun
     | .var v => d.params.idxOf? v
     | _ => none
+  -- A captured variable has the type of the argument that it is, and is a word when it is only computed with.
   let params ← (List.range words).mapM fun i =>
-    if i + 2 < words then (places.idxOf? i).bind (o.sig.params[·]?) else some (.word 64)
-  let j := words - 2
-  let call (index : String) := " ".intercalate <|
-    s!"_root_.{f}" :: places.map fun i => if i == j then index else s!"a{i}"
-  let source := s!"_root_.LeanSVM.Verify.StepLoop.steps (fun x => {call "x"}) a{j} a{j + 1}"
+    if i + 2 < words then
+      match places.idxOf? (some i) with
+      | some k => o.sig.params[k]?
+      | none => if read.any (·.2.contains i) then some (.word 64) else none
+    else some (.word 64)
+  let call (arguments : List (String × List Nat)) :=
+    " ".intercalate <| s!"_root_.{f}" :: arguments.map (·.1)
+  let source := s!"_root_.LeanSVM.Verify.StepLoop.steps (fun x => {call read}) a{j} a{j + 1}"
   let next := " ".intercalate <| (List.range words).map fun i =>
     if i == j then s!"(a{j} + 1)" else s!"a{i}"
-  let unfolded := s!"(if _h : a{j} < a{j + 1} then do\n      {call s!"a{j}"}\n      _src_ {next}\n" ++
+  let unfolded := s!"(if _h : a{j} < a{j + 1} then do\n      {call (← arguments s!"a{j}")}\n      _src_ {next}\n" ++
     "    else return ())"
   some (⟨params, true, none, false⟩, source, unfolded)
 

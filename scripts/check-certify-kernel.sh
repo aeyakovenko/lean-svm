@@ -31,7 +31,7 @@ MIN_GB="${MIN_GB:-40}"
 # the native library is built here, once: the programs that run side by side find it built
 lake build lean-svm ${native:+LeanSVM:shared} \
   LeanSVM.Verify.DslStoresTest LeanSVM.Verify.MeaningHelperTest LeanSVM.Verify.MeaningLoopTest LeanSVM.Svm.RealBytesChainProg \
-  LeanSVM.Verify.MeaningArithTest LeanSVM.Verify.MeaningJoinTest LeanSVM.Verify.MeaningMemTest LeanSVM.Verify.MeaningRefusalTest LeanSVM.Verify.ReadBackSharingTest LeanSVM.Verify.RootReturnTest \
+  LeanSVM.Verify.MeaningArithTest LeanSVM.Verify.MeaningJoinTest LeanSVM.Verify.MeaningMemTest LeanSVM.Verify.MeaningRefusalTest LeanSVM.Verify.StepsArgumentTest LeanSVM.Verify.ReadBackSharingTest LeanSVM.Verify.RootReturnTest \
   LeanSVM.Svm.CertSyscallProg LeanSVM.Svm.CertCpiProg LeanSVM.Svm.CertPdaProg LeanSVM.Svm.CertScaleProg LeanSVM.Svm.ElfStepBridge Examples.Counter Examples.ShadowCert \
   Examples.ShadowCertMacro LeanSVM.Compiler.InputAddrTest LeanSVM.Verify.WalkKeepTest \
   LeanSVM.Verify.HandlerClosesTest LeanSVM.Verify.TransactionHandlerSignedTest LeanSVM.Verify.DslPassedTest \
@@ -182,6 +182,12 @@ passes "$loop" "$loop.pairsEntry" certifiedElf_so
 passes "$loop" "$loop.seekEntry" certifiedElf_so
 passes "$loop" "$loop.manyWaysEntry" certifiedElf_so
 refused "$loop" "$loop.seekZeroEntry" "FAIL .*which it fails with, is 0"
+# Loop bodies whose call has a computed argument (lean-svm#338): sums and differences are read back, a product is not.
+steps=LeanSVM.Verify.StepsArgumentTest
+passes "$steps" "$steps.handlerEntry" certifiedElf_so
+passes "$steps" "$steps.sumEntry" certifiedElf_so
+passes "$steps" "$steps.differenceEntry" certifiedElf_so
+refused "$steps" "$steps.productEntry" "FAIL .*no counter found"
 # Types of arguments and results, arithmetic, then loads, stores, `Bool` operations, logs and hashes.
 arith=LeanSVM.Verify.MeaningArithTest
 join=LeanSVM.Verify.MeaningJoinTest
