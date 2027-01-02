@@ -1138,95 +1138,11 @@ def checkHelperEntryNarrow (S : List NarrowCallSite) (C : NarrowFactsCert) (f : 
     | .packSlot ptr off m => supportsPackSlotNarrow (narrowCallsTo S f) f ptr off m
     | _ => false
 
-def checkNarrowFunc (cert : NarrowFactsCert) (f : Func) : Bool :=
-  let reach := reachableSet f
-  let ur := useReachNarrow cert f
-  f.blocks.toList.all fun b =>
-    (ur && !(reach[b.id]?.getD false)) ||
-    let after := transferNarrowBlock (entryNarrowFacts cert f b.id) b.stmts.toList
-    (narrowEdges after b.term).all fun e =>
-      match findBlock? f.blocks.toList e.target with
-      | none => true
-      | some tb =>
-        let out := paramNarrowFacts (after ++ e.extra) tb.params e.args
-        (entryNarrowFacts cert f e.target).all fun fact => entailsNarrowFact out fact
-
-def checkNarrowFacts (p : Program) (cert : NarrowFactsCert) : Bool :=
-  let sites := narrowSites p cert
-  ((entryNarrowFacts cert p.entry 0).isEmpty && checkNarrowFunc cert p.entry) &&
-    p.helpers.toList.all fun f =>
-      checkNarrowFunc cert f && checkHelperEntryNarrow sites cert f
-
-/-! ## Untrusted fast worklist solver (independently validated by `checkNarrowFacts`) -/
-
-private def uniqueNarrowFacts (fs : List NarrowFact) : List NarrowFact :=
-  fs.foldl (fun acc f => if acc.contains f then acc else f :: acc) [] |>.reverse
-
-private def scanAndTransferNarrowAux (fs : List NarrowFact)
-    (acc : List NarrowCallSite) :
-    List Stmt → List NarrowFact × List NarrowCallSite
-  | [] => (fs, acc.reverse)
-  | s :: rest =>
-    let acc' := match callee? s with
-      | some (l, a) => (l, a, fs) :: acc
-      | none => acc
-    scanAndTransferNarrowAux (transferNarrowStmt fs s) acc' rest
-
-private def scanAndTransferNarrow (fs0 : List NarrowFact)
-    (ss : List Stmt) : List NarrowFact × List NarrowCallSite :=
-  scanAndTransferNarrowAux fs0 [] ss
-
-private def joinNarrowEdgeFacts (ins : List (List NarrowFact)) : List NarrowFact :=
-  match ins with
-  | [] => []
-  | [only] => uniqueNarrowFacts only
-  | first :: rest =>
-    let exact := first.filter fun f => rest.all fun xs => xs.contains f
-    let regs := ((first.filterMap NarrowFact.reg?).foldl
-      (fun acc r => if acc.contains r then acc else r :: acc) []).reverse
-    let widened := regs.flatMap fun r =>
-      match strongestMask (fun m => hasMaskNarrow first r m && rest.all (fun xs => hasMaskNarrow xs r m)) with
-      | some m =>
-        if hasMaskNarrow exact r m then [] else [.reg (.masked r m)]
-      | none => []
-    uniqueNarrowFacts (exact ++ widened)
-
-/-! A block of Core holds thousands of facts, and the three list scans below are quadratic in them.
-The compiled solver looks facts up by hash. The definitions above stay: the kernel reduces them. -/
+/-! A block of Core holds thousands of facts, and a list search per fact is quadratic. The compiled check and solver
+look facts up by hash. The definitions stay: the kernel reduces them. -/
 
 deriving instance Hashable for LeanSVM.Compiler.LowerRegFacts.RegFact
 deriving instance Hashable for NarrowFact
-
-/-- Keeps each element's first occurrence, like the folds it replaces. -/
-private def firstSeen {α : Type} [BEq α] [Hashable α]
-    (acc : List α × Std.HashSet α) (a : α) : List α × Std.HashSet α :=
-  if acc.2.contains a then acc else (a :: acc.1, acc.2.insert a)
-
-private theorem firstSeen_fold {α : Type} [BEq α] [Hashable α] [LawfulBEq α] (xs acc : List α)
-    (seen : Std.HashSet α) (h : ∀ a, seen.contains a = acc.contains a) :
-    (xs.foldl firstSeen (acc, seen)).1 =
-      xs.foldl (fun acc a => if acc.contains a then acc else a :: acc) acc := by
-  induction xs generalizing acc seen with
-  | nil => rfl
-  | cons x xs ih =>
-    rw [List.foldl_cons, List.foldl_cons]
-    by_cases hx : acc.contains x = true
-    · have : firstSeen (acc, seen) x = (acc, seen) := by simp only [firstSeen, h x, hx, ↓reduceIte]
-      rw [this, ite_eq_left hx]; exact ih acc seen h
-    · have : firstSeen (acc, seen) x = (x :: acc, seen.insert x) := by
-        simp only [firstSeen, h x, hx, Bool.false_eq_true, ↓reduceIte]
-      rw [this, ite_eq_right hx]
-      refine ih _ _ fun a => ?_
-      rw [Std.HashSet.contains_insert, h a, List.contains_cons, BEq.comm]
-
-private def uniqueNarrowFactsFast (fs : List NarrowFact) : List NarrowFact :=
-  (fs.foldl firstSeen ([], ∅)).1.reverse
-
-@[csimp] private theorem uniqueNarrowFacts_eq_fast :
-    @uniqueNarrowFacts = @uniqueNarrowFactsFast := by
-  funext fs
-  unfold uniqueNarrowFacts uniqueNarrowFactsFast
-  rw [firstSeen_fold fs [] ∅ (by simp)]
 
 private def aboutReg (r : VReg) : NarrowFact → Bool
   | .reg f => f.reg? == some r
@@ -1313,7 +1229,7 @@ private theorem NarrowIdx.entails_of (fs : List NarrowFact) :
   unfold NarrowIdx.entails entailsNarrowFact
   split <;> simp only [NarrowIdx.mask_of, NarrowIdx.contains_of, slot]
 
-private def entailsAllNarrow (facts out : List NarrowFact) : Bool :=
+def entailsAllNarrow (facts out : List NarrowFact) : Bool :=
   facts.all fun fact => entailsNarrowFact out fact
 
 private def entailsAllNarrowFast (facts out : List NarrowFact) : Bool :=
@@ -1322,6 +1238,93 @@ private def entailsAllNarrowFast (facts out : List NarrowFact) : Bool :=
 @[csimp] private theorem entailsAllNarrow_eq_fast : @entailsAllNarrow = @entailsAllNarrowFast := by
   funext facts out
   simp only [entailsAllNarrow, entailsAllNarrowFast, NarrowIdx.entails_of]
+
+def checkNarrowFunc (cert : NarrowFactsCert) (f : Func) : Bool :=
+  let reach := reachableSet f
+  let ur := useReachNarrow cert f
+  f.blocks.toList.all fun b =>
+    (ur && !(reach[b.id]?.getD false)) ||
+    let after := transferNarrowBlock (entryNarrowFacts cert f b.id) b.stmts.toList
+    (narrowEdges after b.term).all fun e =>
+      match findBlock? f.blocks.toList e.target with
+      | none => true
+      | some tb =>
+        let out := paramNarrowFacts (after ++ e.extra) tb.params e.args
+        entailsAllNarrow (entryNarrowFacts cert f e.target) out
+
+def checkNarrowFacts (p : Program) (cert : NarrowFactsCert) : Bool :=
+  let sites := narrowSites p cert
+  ((entryNarrowFacts cert p.entry 0).isEmpty && checkNarrowFunc cert p.entry) &&
+    p.helpers.toList.all fun f =>
+      checkNarrowFunc cert f && checkHelperEntryNarrow sites cert f
+
+/-! ## Untrusted fast worklist solver (independently validated by `checkNarrowFacts`) -/
+
+private def uniqueNarrowFacts (fs : List NarrowFact) : List NarrowFact :=
+  fs.foldl (fun acc f => if acc.contains f then acc else f :: acc) [] |>.reverse
+
+private def scanAndTransferNarrowAux (fs : List NarrowFact)
+    (acc : List NarrowCallSite) :
+    List Stmt → List NarrowFact × List NarrowCallSite
+  | [] => (fs, acc.reverse)
+  | s :: rest =>
+    let acc' := match callee? s with
+      | some (l, a) => (l, a, fs) :: acc
+      | none => acc
+    scanAndTransferNarrowAux (transferNarrowStmt fs s) acc' rest
+
+private def scanAndTransferNarrow (fs0 : List NarrowFact)
+    (ss : List Stmt) : List NarrowFact × List NarrowCallSite :=
+  scanAndTransferNarrowAux fs0 [] ss
+
+private def joinNarrowEdgeFacts (ins : List (List NarrowFact)) : List NarrowFact :=
+  match ins with
+  | [] => []
+  | [only] => uniqueNarrowFacts only
+  | first :: rest =>
+    let exact := first.filter fun f => rest.all fun xs => xs.contains f
+    let regs := ((first.filterMap NarrowFact.reg?).foldl
+      (fun acc r => if acc.contains r then acc else r :: acc) []).reverse
+    let widened := regs.flatMap fun r =>
+      match strongestMask (fun m => hasMaskNarrow first r m && rest.all (fun xs => hasMaskNarrow xs r m)) with
+      | some m =>
+        if hasMaskNarrow exact r m then [] else [.reg (.masked r m)]
+      | none => []
+    uniqueNarrowFacts (exact ++ widened)
+
+/-! A block of Core holds thousands of facts, and the three list scans below are quadratic in them.
+The compiled solver looks facts up by hash. The definitions above stay: the kernel reduces them. -/
+
+/-- Keeps each element's first occurrence, like the folds it replaces. -/
+private def firstSeen {α : Type} [BEq α] [Hashable α]
+    (acc : List α × Std.HashSet α) (a : α) : List α × Std.HashSet α :=
+  if acc.2.contains a then acc else (a :: acc.1, acc.2.insert a)
+
+private theorem firstSeen_fold {α : Type} [BEq α] [Hashable α] [LawfulBEq α] (xs acc : List α)
+    (seen : Std.HashSet α) (h : ∀ a, seen.contains a = acc.contains a) :
+    (xs.foldl firstSeen (acc, seen)).1 =
+      xs.foldl (fun acc a => if acc.contains a then acc else a :: acc) acc := by
+  induction xs generalizing acc seen with
+  | nil => rfl
+  | cons x xs ih =>
+    rw [List.foldl_cons, List.foldl_cons]
+    by_cases hx : acc.contains x = true
+    · have : firstSeen (acc, seen) x = (acc, seen) := by simp only [firstSeen, h x, hx, ↓reduceIte]
+      rw [this, ite_eq_left hx]; exact ih acc seen h
+    · have : firstSeen (acc, seen) x = (x :: acc, seen.insert x) := by
+        simp only [firstSeen, h x, hx, Bool.false_eq_true, ↓reduceIte]
+      rw [this, ite_eq_right hx]
+      refine ih _ _ fun a => ?_
+      rw [Std.HashSet.contains_insert, h a, List.contains_cons, BEq.comm]
+
+private def uniqueNarrowFactsFast (fs : List NarrowFact) : List NarrowFact :=
+  (fs.foldl firstSeen ([], ∅)).1.reverse
+
+@[csimp] private theorem uniqueNarrowFacts_eq_fast :
+    @uniqueNarrowFacts = @uniqueNarrowFactsFast := by
+  funext fs
+  unfold uniqueNarrowFacts uniqueNarrowFactsFast
+  rw [firstSeen_fold fs [] ∅ (by simp)]
 
 private def joinNarrowEdgeFactsFast (ins : List (List NarrowFact)) : List NarrowFact :=
   match ins with
@@ -1976,7 +1979,7 @@ theorem emptyNarrow_checked (p : Program) : checkNarrowFacts p [] = true := by
     intro b _ e _
     split
     · rfl
-    · simp
+    · rfl
   simp [checkNarrowFacts, checkHelperEntryNarrow, entryNarrowFacts, LowerRegFacts.lookupBlock, hf]
 
 theorem computeNarrow_checked (p : Program) :

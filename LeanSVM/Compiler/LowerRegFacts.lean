@@ -96,6 +96,52 @@ def factImplied (fs : List RegFact) : RegFact → Bool
   | .masked r m => hasMask fs r m
   | f => decide (f ∈ fs)
 
+/-- Every fact of `facts` follows from `fs`. -/
+def factsImplied (facts fs : List RegFact) : Bool :=
+  facts.all (factImplied fs)
+
+/-! A block of Core holds thousands of facts, and one list search per fact of the next block is quadratic. The
+compiled check looks a fact up among those about its register. -/
+
+private def factsAt (fs : List RegFact) : Std.HashMap VReg (List RegFact) :=
+  fs.foldr (fun f m => m.insert f.reg (f :: m.getD f.reg [])) ∅
+
+private theorem factsAt_getD (fs : List RegFact) (r : VReg) :
+    (factsAt fs).getD r [] = fs.filter (fun f => f.reg == r) := by
+  induction fs with
+  | nil => simp [factsAt]
+  | cons f fs ih =>
+    have hstep : factsAt (f :: fs) = (factsAt fs).insert f.reg (f :: (factsAt fs).getD f.reg []) := rfl
+    rw [hstep, Std.HashMap.getD_insert]
+    by_cases h : f.reg = r
+    · subst h; simp [ih]
+    · simp [h, ih]
+
+private def factImpliedAt (at_ : Std.HashMap VReg (List RegFact)) : RegFact → Bool
+  | .masked r m => hasMask (at_.getD r []) r m
+  | f => decide (f ∈ at_.getD f.reg [])
+
+private theorem hasMask_at (fs : List RegFact) (r : VReg) (m : UInt64) :
+    hasMask (fs.filter (fun f => f.reg == r)) r m = hasMask fs r m := by
+  unfold hasMask
+  rw [List.any_filter]
+  congr 1
+  funext f
+  cases f <;> simp [RegFact.reg]
+
+private theorem factImpliedAt_eq (fs : List RegFact) : factImpliedAt (factsAt fs) = factImplied fs := by
+  funext f
+  cases f with
+  | masked r m => simp only [factImpliedAt, factImplied, factsAt_getD, hasMask_at]
+  | _ => simp [factImpliedAt, factImplied, factsAt_getD]
+
+private def factsImpliedFast (facts fs : List RegFact) : Bool :=
+  facts.all (factImpliedAt (factsAt fs))
+
+@[csimp] private theorem factsImplied_eq_fast : @factsImplied = @factsImpliedFast := by
+  funext facts fs
+  simp only [factsImplied, factsImpliedFast, factImpliedAt_eq]
+
 theorem mask_widen {v small big : UInt64} (hv : v &&& small = v)
     (hm : small &&& big = small) : v &&& big = v := by
   calc
@@ -1219,7 +1265,7 @@ def checkFunc (cert : RegFactsCert) (f : Func) : Bool :=
       | some tb =>
         let out := paramFacts (transferBlock (entryFacts cert f b.id) b.stmts.toList ++ e.extra)
           tb.params e.args
-        (entryFacts cert f e.target).all (factImplied out)
+        factsImplied (entryFacts cert f e.target) out
 
 def checkRegFacts (p : Program) (cert : RegFactsCert) : Bool :=
   let S := sites p cert
@@ -1980,7 +2026,7 @@ theorem empty_checked (p : Program) : checkRegFacts p [] = true := by
     intro b _ e _
     split
     · rfl
-    · simp
+    · rfl
   simp [checkRegFacts, checkHelperEntry, entryFacts, lookupBlock, hf]
 
 theorem compute_checked (p : Program) : checkRegFacts p (computeRegFacts p) = true := by
