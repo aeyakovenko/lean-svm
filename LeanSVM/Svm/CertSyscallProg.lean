@@ -2,7 +2,8 @@
   LeanSVM.Svm.CertSyscallProg (`lean-svm#173`): smallest handlers reaching each dynamic-pointer
   syscall, plus two that read `Clock` offsets 0 and 32.
   `scripts/check-certify-kernel.sh` dumps their certificates and compiles them. `returnDataEntry`,
-  `log64Entry` and `sha256Entry` also pass `--kernel-proof` with no premise. The dumped `invokeEntry` theorem keeps
+  `log64Entry`, `sha256Entry` and the `logUnits` entries also pass `--kernel-proof` with no premise.
+  The dumped `invokeEntry` theorem keeps
   `SyscallWitness` and `NamedFrontendTcb` as premises, the dumped clock theorems keep `NamedFrontendTcb`.
 -/
 import LeanSVM
@@ -153,5 +154,105 @@ def clockHelperEntry (input : Ptr) : SolanaM Unit := do
   let n ← rawLoadU64 input
   SolanaM.require (n != 0) 1
   storeClockSlotAndTs input
+
+/-- Two logs of the compute units: one between two stores, one at the end. `sol_log_compute_units_`
+    takes no argument and reads and writes no memory. -/
+def logUnitsEntry (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 input
+  SolanaM.require (n != 0) 1
+  rawStoreU64 (input + 96) n
+  logComputeUnits
+  rawStoreU64 (input + 104) n
+  logComputeUnits
+
+@[noinline] def storeAndLogUnits (input : Ptr) (n : UInt64) : SolanaM Unit := do
+  rawStoreU64 (input + 96) n
+  logComputeUnits
+  rawStoreU64 (input + 104) n
+
+/-- The log of the compute units in a helper frame. -/
+def logUnitsHelperEntry (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 input
+  SolanaM.require (n != 0) 1
+  storeAndLogUnits input n
+
+/-- The log of the compute units with a stack buffer of the program's own. -/
+def logUnitsBufferEntry (input : Ptr) : SolanaM Unit := do
+  let buf ← stackAlloc 8
+  let n ← rawLoadU64 input
+  storeU64 buf 0 n
+  logComputeUnits
+  let m ← loadU64 buf 0
+  rawStoreU64 (input + 96) m
+
+/-- Copies 16 bytes inside account memory via `sol_memcpy_`. -/
+def memcpyEntry (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 input
+  SolanaM.require (n != 0) 1
+  memcpy (input + 128) (input + 96) 16
+
+/-- Fills 16 bytes inside account memory via `sol_memset_`, then stores a word after it. -/
+def memsetEntry (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 input
+  SolanaM.require (n != 0) 1
+  sysMemset (input + 96) 7 16
+  rawStoreU64 (input + 120) n
+
+/-- Compares two 16-byte slices in account memory via `sol_memcmp_` and stores the result. -/
+def memcmpEntry (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 input
+  SolanaM.require (n != 0) 1
+  sysMemcmp (input + 96) (input + 112) 16 (input + 128)
+  let r ← loadU32 (input + 128) 0
+  rawStoreU64 (input + 136) r.toUInt64
+
+/-- Copies 16 bytes from account memory into a `stackAlloc` buffer via `sol_memcpy_`. -/
+def memcpyBufferEntry (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 input
+  SolanaM.require (n != 0) 1
+  let buf ← stackAlloc 16
+  memcpy buf (input + 96) 16
+  let w ← loadU64 buf 0
+  rawStoreU64 (input + 128) w
+
+/-- Fills a 16-byte `stackAlloc` buffer via `sol_memset_` and stores its first word. -/
+def memsetBufferEntry (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 input
+  SolanaM.require (n != 0) 1
+  let buf ← stackAlloc 16
+  sysMemset buf 7 16
+  let w ← loadU64 buf 0
+  rawStoreU64 (input + 96) w
+
+/-- Fills a `stackAlloc` buffer, compares it against account memory via `sol_memcmp_` into a second `stackAlloc` buffer. -/
+def memcmpBufferEntry (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 input
+  SolanaM.require (n != 0) 1
+  let buf ← stackAlloc 16
+  let res ← stackAlloc 8
+  sysMemset buf 7 16
+  sysMemcmp buf (input + 96) 16 res
+  let r ← loadU32 res 0
+  rawStoreU64 (input + 128) r.toUInt64
+
+/-- Negative test: `sol_memcpy_` with an input-controlled length must be refused by `--kernel-proof`. -/
+def memcpyUnboundedEntry (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 input
+  memcpy (input + 128) (input + 96) n
+
+/-- Negative test: `sol_memcpy_` overflowing an 8-byte `stackAlloc` buffer must be refused by `--kernel-proof`. -/
+def memcpyBufferOverflowEntry (input : Ptr) : SolanaM Unit := do
+  let buf ← stackAlloc 8
+  memcpy buf (input + 96) 16
+  let w ← loadU64 buf 0
+  rawStoreU64 (input + 128) w
+
+/-- Negative test: `sol_memcpy_` reading from an unchecked pointer into a `stackAlloc` buffer must be refused. -/
+def memcpyBufferBadSrcEntry (input : Ptr) : SolanaM Unit := do
+  let buf ← stackAlloc 16
+  let bad ← rawLoadU64 input
+  memcpy buf bad 16
+  let w ← loadU64 buf 0
+  rawStoreU64 (input + 128) w
 
 end LeanSVM.Svm.CertSyscallProg

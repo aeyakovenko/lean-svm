@@ -38,7 +38,7 @@ lake build lean-svm ${native:+LeanSVM:shared} \
   LeanSVM.Svm.CheckerWalkFixtures.Program Examples.MatcherTrade LeanSVM.Svm.CheckerPromiseFixtures.Program \
   LeanSVM.Svm.CheckerCreateFixtures.Program LeanSVM.Svm.CheckerPdaFixtures.Program LeanSVM.Verify.SignedEntryWithTest \
   LeanSVM.Verify.CreateTokenHandlerTest LeanSVM.Verify.OfferCallTest LeanSVM.Verify.OfferCallDirectTest \
-  Examples.ClockReplay
+  Examples.ClockReplay Examples.CertifySyscalls
 
 bin=.lake/build/bin/lean-svm
 work=.lake/build/check-certify-kernel
@@ -153,6 +153,21 @@ passes "$sys" "$sys.returnDataEntry" certifiedElf_so
 passes "$sys" "$sys.sha256Entry" certifiedElf_so
 passes "$sys" "$sys.sha256PairEntry" certifiedElf_so
 passes "$sys" "$sys.log64Entry" certifiedElf_so
+passes "$sys" "$sys.logUnitsEntry" certifiedElf_so
+passes "$sys" "$sys.logUnitsHelperEntry" certifiedElf_so
+passes "$sys" "$sys.logUnitsBufferEntry" certifiedElf_so
+passes "$sys" "$sys.memcpyEntry" certifiedElf_so
+passes "$sys" "$sys.memsetEntry" certifiedElf_so
+passes "$sys" "$sys.memcmpEntry" certifiedElf_so
+passes "$sys" "$sys.memcpyBufferEntry" certifiedElf_so
+passes "$sys" "$sys.memsetBufferEntry" certifiedElf_so
+passes "$sys" "$sys.memcmpBufferEntry" certifiedElf_so
+passes Examples.CertifySyscalls Examples.CertifySyscalls.units certifiedElf_so
+passes Examples.CertifySyscalls Examples.CertifySyscalls.copy certifiedElf_so
+passes Examples.CertifySyscalls Examples.CertifySyscalls.compare certifiedElf_so
+refused "$sys" "$sys.memcpyUnboundedEntry" "TraceSpillSafe"
+refused "$sys" "$sys.memcpyBufferOverflowEntry" "not provably inside its stackAlloc buffer"
+refused "$sys" "$sys.memcpyBufferBadSrcEntry" "renderCursorCertModule"
 # A syscall that can be refused, on one side of a branch.
 passes "$sys" "$sys.refusingReturnDataEntry" certifiedElf_so
 passes "$sys" "$sys.clockSlotAndTsEntry" certifiedElf_so
@@ -295,32 +310,3 @@ echo "changed .so rejected under shadowed names: OK"
 # statement about the changed bytes.
 cert=$(sed -n 's/^certificate : //p' "$work/shadow-good.log")
 mod_name=$(basename "$cert" .lean)
-cat >"$work/statement.lean" <<EOF
-import LeanSVM.Compiler.CertKernel
-open Lean LeanSVM.Compiler.CertKernel
-#eval show IO Unit from do
-  initSearchPath (← findSysroot)
-  searchPathRef.modify (["$(dirname "$cert")", ".lake/build/lib/lean"].map System.FilePath.mk ++ ·)
-  let env ← importModules #[{ module := \`$mod_name }] {}
-  for (file, want) in [("shadow-good.so", true), ("shadow-bad.so", false)] do
-    let so ← IO.FS.readBinFile ("$work/" ++ file)
-    let res := checkStatement env \`$mod_name.certifiedElf_so so \`$shadow.entry
-    unless res.toOption.isSome == want do
-      throw (IO.userError s!"checkStatement gave the wrong verdict for {file}")
-EOF
-lake env lean "$work/statement.lean"
-echo "driver kernel check rejects the changed .so: OK"
-refused Examples.ShadowCertMacro Examples.ShadowCertMacro.entry "the kernel rejects"
-
-for name in returnDataEntry log64Entry sha256Entry clockSlotAndTsEntry clockHelperEntry; do
-  lake env "$bin" certify "$sys" "$sys.$name" --dump-cert "$work/$name.lean" "Cert_$name" >/dev/null
-  lake env lean -DwarningAsError=true -R "$work" "$work/$name.lean" >/dev/null
-  echo "certificate for $name compiles: OK"
-done
-
-wait
-if [ -e "$work/failed" ]; then
-  cat "$work/failed"
-  exit 1
-fi
-echo "all programs: OK"

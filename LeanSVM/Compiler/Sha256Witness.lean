@@ -493,7 +493,13 @@ theorem hostSyscallExtraWitness_of_check {p : Program} {ec : FuncCert} {hs : Lis
       sha256Host := ?_
       setReturnDataHost := fun h => (hNo _ (by decide) h).elim
       cpiRodata := fun h => (hNo _ (by decide) h).elim
-      cpiHost := fun h => (hNo _ (by decide) h).elim }
+      cpiHost := fun h => (hNo _ (by decide) h).elim
+      memcpyRodata := fun h => (hNo _ (by decide) h).elim
+      memcpyHost := fun h => (hNo _ (by decide) h).elim
+      memsetRodata := fun h => (hNo _ (by decide) h).elim
+      memsetHost := fun h => (hNo _ (by decide) h).elim
+      memcmpRodata := fun h => (hNo _ (by decide) h).elim
+      memcmpHost := fun h => (hNo _ (by decide) h).elim }
   intro _ f fc d saved dst args ss D ir env hr hAct hD _ _ _
   obtain ⟨_, dd, n, out, hdd, hn, hout, ha0, ha1, ha2, hS⟩ :=
     sha256_args hC hPtr (reach_to_irReach hr.toReach)

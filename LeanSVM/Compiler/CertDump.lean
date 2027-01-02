@@ -22,6 +22,7 @@ import LeanSVM.Compiler.LowerFactsReplay
 import LeanSVM.Compiler.DataLenBoundsCertify
 import LeanSVM.Compiler.ReturnDataWitness
 import LeanSVM.Compiler.Sha256Witness
+import LeanSVM.Compiler.MemWitness
 import LeanSVM.Compiler.CertifyBase
 import LeanSVM.Compiler.ReplayLayout
 import LeanSVM.Compiler.SpillCertSynth
@@ -1517,6 +1518,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
   let witnessRule : Option String :=
     if ReturnDataWitness.checkReturnDataArgs res.optProg then some "syscallWitness_of_check"
     else if Sha256Witness.checkSha256Args res.optProg then some "syscallWitness_of_sha256Check"
+    else if MemWitness.checkMemArgs res.optProg then some "syscallWitness_of_memCheck"
     else none
   let proveWitness := useWitness && witnessRule.isSome
   let premise := useWitness && !proveWitness
