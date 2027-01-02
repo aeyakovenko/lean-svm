@@ -265,6 +265,60 @@ def cpiInfosOk (infos count : PtrKind) : Bool :=
 def isCpiSyscall (sym : String) : Bool :=
   sym == "sol_invoke_signed_c"
 
+/-- Host calls that copy, fill or compare memory (`lean-svm#332`). -/
+def isMemOpSyscall (sym : String) : Bool :=
+  sym == "sol_memcpy_" || sym == "sol_memset_" || sym == "sol_memcmp_"
+
+/-- A span of a memory host call. A write lies in a frame, in a buffer with room, or in account
+    data below the guarded `data_len`. A read may also come from instruction data, the program id
+    or `.rodata`. A frame address has 33792 bytes before `stackCell`. -/
+def checkHostSpan (env : DataLenEnv) (isWrite : Bool) (k : PtrKind) (w : Nat) : Bool :=
+  match k with
+  | .stackPtr => decide (w ≤ 33792)
+  | .bufPtr room => decide (w ≤ room)
+  | .slotData slot off => decide (0 ≤ off ∧ off.toNat + w ≤ env.getMinLen slot)
+  | .ixData off => !isWrite && decide (0 ≤ off ∧ off.toNat + w ≤ env.ixMin)
+  | .progId => !isWrite && decide (w ≤ 32)
+  | .rodataPtr => !isWrite && decide (w ≤ maxTrackedRodataOff.toNat)
+  | _ => false
+
+/-- A span whose length is a constant, the whole data length of the same account, or (for a read)
+    the whole instruction data. -/
+def checkHostSpanLen (env : DataLenEnv) (isWrite : Bool) (k len : PtrKind) : Bool :=
+  match len with
+  | .constVal n => checkHostSpan env isWrite k n.toNat
+  | .slotDataLen slot =>
+    match k with
+    | .slotData slot' off => slot == slot' && off == 0
+    | _ => false
+  | .ixLen =>
+    match k with
+    | .ixData off => !isWrite && off == 0
+    | _ => false
+  | _ => false
+
+/-- Copy, fill and compare host calls. The length is always the third argument;
+    `sol_memcmp_` also writes 4 bytes to its fourth argument. -/
+def checkMemOpSyscall (env : DataLenEnv) (sym : String) (args : Array VReg) : Bool :=
+  if sym == "sol_memcpy_" then
+    if h : 2 < args.size then
+      args.size == 3 &&
+        checkHostSpanLen env true (env.getReg args[0]) (env.getReg args[2]) &&
+        checkHostSpanLen env false (env.getReg args[1]) (env.getReg args[2])
+    else false
+  else if sym == "sol_memset_" then
+    if h : 2 < args.size then
+      args.size == 3 && checkHostSpanLen env true (env.getReg args[0]) (env.getReg args[2])
+    else false
+  else if sym == "sol_memcmp_" then
+    if h : 3 < args.size then
+      args.size == 4 &&
+        checkHostSpanLen env false (env.getReg args[0]) (env.getReg args[2]) &&
+        checkHostSpanLen env false (env.getReg args[1]) (env.getReg args[2]) &&
+        checkHostSpan env true (env.getReg args[3]) 4
+    else false
+  else false
+
 /-- Access at byte displacement `disp` from a non-duplicate account entry base: header reads in
     `[0, 88)`, header writes in `[0, 80)` (never `data_len`), data accesses within `minLen`. -/
 def checkSlotBaseAccess (env : DataLenEnv) (isWrite : Bool) (slot : Nat)
@@ -601,6 +655,10 @@ def checkAndStepStmtCore (numSlots curRank : Nat) (helpers : List Func)
           let env1 := env.scrubDataLen
           some (match dst? with | some d => env1.setReg d .unknown | none => env1)
         else none
+      else none
+    else if isMemOpSyscall sym then
+      if checkMemOpSyscall env sym args then
+        some (match dst? with | some d => env.setReg d .unknown | none => env)
       else none
     else
       none

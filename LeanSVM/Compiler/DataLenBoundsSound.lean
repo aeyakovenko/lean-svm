@@ -14,6 +14,7 @@
 -/
 import LeanSVM.Compiler.DataLenBoundsSyscall
 import LeanSVM.Compiler.DataLenBoundsAlloc
+import LeanSVM.Compiler.DataLenBoundsMemOp
 import LeanSVM.Compiler.CertifyDriver
 import LeanSVM.Verify.Hygiene
 
@@ -479,7 +480,12 @@ theorem segs_preserves_cursorInv_and_headers {cert : DataLenBoundsCert} {layout 
                   (hSub _ (hStmtsEq ▸ List.mem_cons_self))
                 rw [hNotCpi] at hCpiSym
                 cases hCpiSym
-            · cases hOne
+            · split at hOne
+              · split at hOne
+                · rename_i hMemOp
+                  exact mkNonCpi (memOp_syscall_preserves hEnv hCall hMemOp) (Option.some.inj hOne)
+                · cases hOne
+              · cases hOne
   · intro c dst? lbl args rest hf blk0 ce rv mem' env' hStmtsEq hHelper _ hBlk0
       _ hRet ihSegs noCpi most fcert _ hInv
     have hInvOrig := hInv
@@ -728,7 +734,23 @@ theorem cursorInv_stmt_in_bounds {cert : DataLenBoundsCert} {layout : DataLenLay
             · cases hOne
           · cases hOne
         · simp only [hStkSym]
-          trivial
+          by_cases hMemOp : isMemOpSyscall sym = true
+          · have hNames : sym = "sol_memcpy_" ∨ sym = "sol_memset_" ∨ sym = "sol_memcmp_" := by
+              simpa only [isMemOpSyscall, Bool.or_eq_true, beq_iff_eq, or_assoc] using hMemOp
+            have hOther : isPureSyscall sym = false ∧ isCpiSyscall sym = false := by
+              rcases hNames with rfl | rfl | rfl
+              all_goals exact ⟨rfl, rfl⟩
+            simp only [hOther.1, hOther.2, hMemR, hStkSym, hMemOp, Bool.false_eq_true,
+              ↓reduceIte] at hOne
+            split at hOne
+            · rename_i hChecked
+              simpa only [StmtAccessInBounds, hMemR, hStkSym] using
+                (checkMemOpSyscall_sound hEnv hChecked).access (dst? := dst?)
+            · cases hOne
+          · have hNo : sym ≠ "sol_memcpy_" ∧ sym ≠ "sol_memset_" ∧ sym ≠ "sol_memcmp_" := by
+              simpa only [isMemOpSyscall, Bool.or_eq_true, beq_iff_eq, not_or, and_assoc] using hMemOp
+            simp only [beq_eq_false_iff_ne.mpr hNo.1, beq_eq_false_iff_ne.mpr hNo.2.1,
+              beq_eq_false_iff_ne.mpr hNo.2.2, Bool.false_eq_true, ↓reduceIte]
     | constImm _ _ | constRodata _ _ | mov _ _ | binOp _ _ _ _ | binImm _ _ _ _
     | neg64 _ _ | cmp _ _ _ _ | stackAddr _ _ | call _ _ _ | callTagWord _ _ _ _
     | rodataLoad _ _ _ _ _ | alloc _ _ => trivial
@@ -828,6 +850,65 @@ theorem checkDataLenBounds_sound_no_cpi {cert : DataLenBoundsCert} {layout : Dat
   obtain ⟨_, hInvC⟩ :=
     reachWithCalls_preserves_cursorInv hProg hValid.hMinSlots hReach (Or.inl rfl) hInv0
   exact conclude_sound hInvC
+
+/-- At an accepted execution point, a copy, fill or compare touches only the regions allowed for it. -/
+theorem cursorInv_memOp_safe {cert : DataLenBoundsCert} {layout : DataLenLayout}
+    {prog : Program} {h0 : SvmMeta} {noCpi : Bool} {most : Nat} {fcert : FuncDataLenCert}
+    {c : IRCursor} {dst? : Option VReg} {sym : String} {args : Array VReg} {rest : List Stmt}
+    (hInv : CursorInv cert layout prog h0 noCpi most fcert c)
+    (hStmtsEq : c.stmts = .syscall dst? sym args :: rest)
+    (hMemOp : isMemOpSyscall sym = true) : MemOpSafe layout c.st sym args := by
+  rcases hInv with ⟨_, _, _, _, _, env, _, _, _, hStmts, _, hEnv, _, _, _⟩
+  rw [hStmtsEq] at hStmts
+  simp only [checkAndStepStmts] at hStmts
+  cases hOne : checkAndStepStmt cert.minSlots fcert.rank prog.helpers.toList cert.helpers
+      env (.syscall dst? sym args) with
+  | none => simp [hOne] at hStmts
+  | some env1 =>
+    rw [checkAndStepStmt_syscall] at hOne
+    have hNames : sym = "sol_memcpy_" ∨ sym = "sol_memset_" ∨ sym = "sol_memcmp_" := by
+      simpa only [isMemOpSyscall, Bool.or_eq_true, beq_iff_eq, or_assoc] using hMemOp
+    have hOther : isPureSyscall sym = false ∧ isMemReadSyscall sym = false ∧
+        isStackOutSyscall sym = false ∧ isCpiSyscall sym = false := by
+      rcases hNames with rfl | rfl | rfl
+      all_goals exact ⟨rfl, rfl, rfl, rfl⟩
+    simp only [checkAndStepStmtCore, hOther.1, hOther.2.1, hOther.2.2.1, hOther.2.2.2,
+      hMemOp, Bool.false_eq_true, ↓reduceIte] at hOne
+    split at hOne
+    · rename_i hChecked
+      exact checkMemOpSyscall_sound hEnv hChecked
+    · cases hOne
+
+/-- Every reachable copy, fill or compare, in the entry or in a helper, reads and writes only the
+    regions the check allows. -/
+theorem checkDataLenBounds_memOp_sound {cert : DataLenBoundsCert} {layout : DataLenLayout}
+    {prog : Program} {x : Input} {b0 : Block} {c : IRCursor}
+    (hProg : checkDataLenBounds cert prog = true)
+    (hValid : ValidDataLenEntryState cert layout prog x)
+    (hCpi : funcHasNoCpi prog.entry = true ∨ CpiHostBounded layout x.hostState)
+    (hBlk0 : findBlock? prog.entry.blocks.toList 0 = some b0)
+    (hReach : IRReachWithCalls prog (initCursor prog x b0) c)
+    {dst? : Option VReg} {sym : String} {args : Array VReg} {rest : List Stmt}
+    (hStmtsEq : c.stmts = .syscall dst? sym args :: rest)
+    (hMemOp : isMemOpSyscall sym = true) : MemOpSafe layout c.st sym args := by
+  have finish : ∀ {most fcert'},
+      (CursorInv cert layout prog x.hostState true most fcert' c ∨
+        (CpiHostBounded layout x.hostState ∧
+          CursorInv cert layout prog x.hostState false most fcert' c)) →
+      MemOpSafe layout c.st sym args := by
+    intro _ _ hInv
+    rcases hInv with hInv | ⟨_, hInv⟩
+    · exact cursorInv_memOp_safe hInv hStmtsEq hMemOp
+    · exact cursorInv_memOp_safe hInv hStmtsEq hMemOp
+  rcases hCpi with hNo | hHost
+  · have hInv0 := entry_cursorInv (noCpi := true) hProg hValid (fun _ => hNo) hBlk0
+    obtain ⟨_, hInvC⟩ :=
+      reachWithCalls_preserves_cursorInv hProg hValid.hMinSlots hReach (Or.inl rfl) hInv0
+    exact finish hInvC
+  · have hInv0 := entry_cursorInv (noCpi := false) hProg hValid (fun h => by cases h) hBlk0
+    obtain ⟨_, hInvC⟩ :=
+      reachWithCalls_preserves_cursorInv hProg hValid.hMinSlots hReach (Or.inr hHost) hInv0
+    exact finish hInvC
 
 end LeanSVM.Compiler.DataLenBounds
 

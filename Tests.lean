@@ -110,6 +110,7 @@ import LeanSVM.Compiler.DataLenBoundsIxTest
 import LeanSVM.Compiler.DataLenBoundsAllocTest
 import Examples.CounterReadBounds
 import Examples.TwoAccountReadBounds
+import Examples.MemoryCallsReadBounds
 import LeanSVM.Compiler.SpillTransferTest
 import LeanSVM.Compiler.ValidateTest
 import LeanSVM.Verify.ChainExtFreeAssignTest
