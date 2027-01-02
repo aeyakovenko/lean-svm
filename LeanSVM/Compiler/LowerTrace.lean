@@ -2110,6 +2110,14 @@ def replay (source : MonoProgram) (p : Program) :
       | some (.ctorTag tag fields) => replayStatic tag fields
       | some (.joinedStep tag payload) =>
         let blk ← blockAtM p loc
+        -- the compiler drops the tag test when every edge passes the tag 0
+        if let .jmp tgt args := blk.term then
+          if let [(0, ps, okBody), (1, _, _)] := alts then
+            if args.isEmpty && loc.stmtIdx == 0 && blk.stmts.isEmpty && blk.params.size == 2 then
+              let okVars := ps.zip [.reg payload, .erased] ++ vars.filter (fun q => !ps.contains q.1)
+              let okId ← replay source p fuel okBody ⟨loc.helperLabel?, tgt, 0⟩ okVars jpMap kont depth none
+              link id [okId]
+              return id
         let .brCmpImm .eq r imm ok ys err ns := blk.term
           | throw s!"missing joined replay branch at {loc.helperLabel?}:{loc.blockId}:{loc.stmtIdx}"
         unless r == tag && imm == 0 && ys.isEmpty && ns.isEmpty do throw "invalid joined replay branch"
@@ -2233,6 +2241,16 @@ def replay (source : MonoProgram) (p : Program) :
       let candidates := candidates ++ match boolArity with
         | some arity => if some arity != liveArity && arity != ps.length then ordered arity else []
         | none => []
+      -- every jump passes `.ok` of one word, and the block still takes the step's tag
+      let stepSlots (bs : List JoinSlot) : List JoinSlot := (ps.zip bs).map fun (p, s) =>
+        match s with
+        | .record 0 [.reg, .erased] => if usesAsSvmStep p 64 jb then .joinedStep else s
+        | _ => s
+      let stepArity := mask.map (fun bs => (stepSlots bs).foldl (fun acc s => acc + s.width) 0)
+      let candidates := candidates ++ match stepArity with
+        | some arity => if some arity != liveArity && some arity != boolArity && arity != ps.length then
+            ordered arity else []
+        | none => []
       let curNodes := (← get).nodes
       let usedBids := jpMap.filterMap fun q =>
         (curNodes[q.2]?).map (·.irLoc.blockId)
@@ -2280,8 +2298,9 @@ def replay (source : MonoProgram) (p : Program) :
           return id
         let width (bs : List JoinSlot) := bs.foldl (fun acc s => acc + s.width) 0
         let mask := mask.map fun bs =>
-          if width bs != blk.params.size && width (bs.map (·.asBool)) == blk.params.size then
-            bs.map (·.asBool)
+          if width bs == blk.params.size then bs
+          else if width (bs.map (·.asBool)) == blk.params.size then bs.map (·.asBool)
+          else if width (stepSlots bs) == blk.params.size then stepSlots bs
           else bs
         match mask with
         | some bs =>

@@ -504,7 +504,8 @@ def checkABICoreFactsCert (rf : RegFactsCert)
      checkFallibleReturnLiftFacts fs ctx n ||
      InlineLift.checkBoolJoinedStepReturn ctx n fs ||
      (checkBaseABI ctx n && LowerReturn.checkReturnFacts fs ctx n) ||
-     checkUnwindReturnFacts fs ctx n)) ||
+     checkUnwindReturnFacts fs ctx n ||
+     OrdinaryLift.Control.checkTagZeroStepCases fs ctx n)) ||
   checkNarrowNodeCert nf ctx n
 
 def checkABICoreFactsCertWithTbl (tbl : ABITables)
@@ -516,7 +517,8 @@ def checkABICoreFactsCertWithTbl (tbl : ABITables)
      checkFallibleReturnLiftFactsWith tbl fs ctx n ||
      InlineLift.checkBoolJoinedStepReturn ctx n fs ||
      (checkBaseABIWith tbl ctx n && LowerReturn.checkReturnFacts fs ctx n) ||
-     checkUnwindReturnFacts fs ctx n)) ||
+     checkUnwindReturnFacts fs ctx n ||
+     OrdinaryLift.Control.checkTagZeroStepCases fs ctx n)) ||
   checkNarrowNodeCert nf ctx n
 
 theorem checkABICoreFactsCertWithTbl_build (rf : RegFactsCert)
@@ -545,7 +547,19 @@ theorem checkABICoreFacts_sound (ctx : LowerCtx) (n : LowerNode)
         · apply reuse_simulation (K := abiK) (fun hloc hflow hk => ?_) hr
           simpa only [abiK, abiScopedK, hloc, hflow.1] using hk
       · exact ScalarLift.checkFacts_sound ctx n hf
-    · obtain hret | hun := Bool.or_eq_true_iff.mp hret
+    · obtain hret | htag := Bool.or_eq_true_iff.mp hret
+      rotate_left
+      · intro ks x ms ic cs hr _
+        obtain ⟨hr, hfacts⟩ := withFacts_rel.mp hr
+        have hhere : FactsHold (atLoc ctx.target (computeRegFacts ctx.target) n.irLoc) ic.st := by
+          obtain ⟨_, _, _, _, _, _, _, _, hf, hb, ⟨blk, hblk, hstmts⟩, _⟩ := hr
+          exact cursor_atLoc (hfacts ic List.mem_cons_self) hf hb hblk hstmts
+        obtain ⟨ht, hn⟩ := OrdinaryLift.Control.checkTagZeroStepCases_sound htag hr hhere
+        refine ⟨ht, fun code env k mc hs => ?_⟩
+        obtain ⟨j, hj, n', ks', ic', cs', hnode, hseg, hr'⟩ := hn code env k mc hs
+        exact ⟨j, hj, n', ks', ic', cs', hnode, hseg,
+          withFacts_rel.mpr ⟨hr', StackSegs_preserves_facts (compute_checked ctx.target) hseg hfacts⟩⟩
+      obtain hret | hun := Bool.or_eq_true_iff.mp hret
       rotate_left
       · intro ks x ms ic cs hr _
         obtain ⟨hr, hfacts⟩ := withFacts_rel.mp hr

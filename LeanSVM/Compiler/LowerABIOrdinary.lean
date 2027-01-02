@@ -1448,6 +1448,61 @@ theorem checkFoldedStaticJoinedStepCases_sound {ctx : LowerCtx} {n : LowerNode} 
     next => contradiction
   next => contradiction
 
+/-- A dynamic `SvmStep` join whose zero-tag test the compiler dropped: the block only jumps on, and the
+    register facts say that the tag is 0 on every edge into it. Only the ok arm can run. -/
+def checkTagZeroStepCases (fs : List LowerRegFacts.RegFact) (ctx : LowerCtx) (n : LowerNode) : Bool :=
+  n.rule == .control &&
+  match n.srcCode with
+  | .cases d [(0, ps, okBody), (1, _, _)] none =>
+    match n.varMap.lookup? d, blockAt ctx n n.irLoc.blockId, termAt ctx n with
+    | some (.joinedStep tag payload), some b, some (.jmp tgt args) =>
+      decide (.eqImm tag 0 ∈ fs ∧ args = #[] ∧ b.params.size = 2 ∧ b.stmts = #[] ∧ n.irLoc.stmtIdx = 0) &&
+        joinedArm ctx n payload ps okBody tgt && pendingNotAt ctx n.kont.site n.irLoc
+    | _, _, _ => false
+  | _ => false
+
+theorem checkTagZeroStepCases_sound {fs : List LowerRegFacts.RegFact} {ctx : LowerCtx} {n : LowerNode}
+    (h : checkTagZeroStepCases fs ctx n = true) {ks : List CallFrameRel} {x : Input} {ms : MonoState}
+    {ic : IRCursor} {cs : List IRCursor} (hr : StateRel ctx n ks x ms ic cs)
+    (hfs : LowerRegFacts.FactsHold fs ic.st) :
+    (∀ y, MonoStep ctx.source ctx.rodata ms (.halted y) →
+      ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧ ObsEq x y z) ∧
+    (∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
+      ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+        StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
+        StateRel ctx n' ks' x (.running code env k mc) ic' cs') := by
+  unfold checkTagZeroStepCases at h
+  obtain ⟨_, h⟩ := Bool.and_eq_true_iff.mp h
+  split at h
+  next d ps okBody qs errBody hc =>
+    split at h
+    next tag payload b tgt args hl hb ht =>
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+      obtain ⟨⟨⟨htag, rfl, _⟩, hok⟩, hg⟩ := h
+      letI : JumpGuard ctx n := ⟨hg⟩
+      have hz : ic.st.vregs tag = 0 := hfs _ htag
+      have hr0 := hr
+      obtain ⟨code, env, k, mc, hms, hcode, _⟩ := hr0
+      subst hms
+      subst hcode
+      have hnr : ∀ v, n.srcCode ≠ .ret v := fun v hv => nomatch hc.symm.trans hv
+      refine ⟨fun y hy => (noRet_noHalt hnr hy).elim, fun code' env' k' mc' hs => ?_⟩
+      have hr0 := hr
+      obtain ⟨_, _, _, _, hms, _, _, _, _, _, _, _, _, _, _, hv, _⟩ := hr0
+      cases hms
+      obtain ⟨v, he, hm⟩ := hv _ (lookup_mem hl)
+      change v = .ctor (if ic.st.vregs tag = 0 then 0 else 1)
+        [.scalar (ic.st.vregs payload), .erased] at hm
+      subst v
+      rw [hc] at hs
+      cases hs with
+      | casesTake htake =>
+        simp [casesTarget, he, hz, selectAlt] at htake
+        obtain ⟨e, hbind, rfl, rfl⟩ := htake
+        exact joinedArm_sound hok hr hbind ht rfl
+    next => contradiction
+  next => contradiction
+
 def checkControl (ctx : LowerCtx) (n : LowerNode) : Bool :=
   n.rule == .control &&
   match n.srcCode with
