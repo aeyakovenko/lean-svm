@@ -39,6 +39,16 @@ theorem onlyItSigns_of_derived {dep : Deployment} {seeds : List UInt8} {bump : U
   rintro rfl
   exact absurd derived.2 (by decide)
 
+/-- The converse, so that a promise which assumed `OnlyItSigns` of the address keeps its strength: an address is the
+only one of its seeds and bump. -/
+theorem DerivedIsTheProgramsOwn.of_onlyItSigns {dep : Deployment} {seeds : List UInt8} {bump : UInt8} {k : Pubkey}
+    (only : OnlyItSigns dep k) (derived : IsProgramAddress seeds bump dep.progId k) :
+    DerivedIsTheProgramsOwn dep seeds bump := by
+  intro other also
+  have same : other = k := pubkeyToBytes_injective (also.1.symm.trans derived.1)
+  subst same
+  exact ⟨only.1, only.2.1, only.2.2.1, only.2.2.2.2⟩
+
 /-- The address with the canonical bump is one that the program derived. -/
 theorem CanonicalBump.isProgramAddress {seeds : List UInt8} {pid addr : Pubkey} {bump : UInt8}
     (canonical : CanonicalBump seeds pid addr bump) : IsProgramAddress seeds bump pid addr := by
