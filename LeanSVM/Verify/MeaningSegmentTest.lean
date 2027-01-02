@@ -99,4 +99,25 @@ theorem same : steps = stepsSource := same.part_1 (same.part_2 (same.part_3 same
 #guard_msgs in
 #print axioms same
 
+/-! With `svm_same.segmentJoin` a segment also stops before a large join, once it has proved a statement: the join of
+`join2` starts the second segment, long before the limit of statements. A join that comes first is made where it
+stands, so the second segment makes it and goes on. -/
+
+set_option svm_same.segment 1000 in
+set_option svm_same.segmentJoin 2 in
+set_option svm_same.segmentState ".lake/MeaningSegmentTest.join" in
+svm_segment 1 large : steps = stepsSource := by
+  funext s p
+  svm_same [steps, join1, join2, join3] [] []
+
+set_option svm_same.segment 1000 in
+set_option svm_same.segmentJoin 2 in
+set_option svm_same.segmentState ".lake/MeaningSegmentTest.join" in
+svm_segment 2 large : steps = stepsSource := by
+  funext s p
+  svm_same [steps, join1, join2, join3] [] []
+
+-- One segment without the option; with it the first has a premise, and the second none.
+theorem large : steps = stepsSource := large.part_1 large.part_2
+
 end LeanSVM.Verify.MeaningSegmentTest

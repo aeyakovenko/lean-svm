@@ -4,8 +4,9 @@ import LeanSVM.Compiler.MeaningSame
 
 `svm_same` keeps all that it has proved until its end, and a long function does not fit in memory in one process. With
 `svm_segment k name : statement := by tactics` the proof stops once it has proved `svm_same.segment` statements of
-joins, before the next join or between two batches of statements. The goals that are open there, pending jumps and
-statements not yet proved, each closed over all its variables, become the definition
+joins, before the next join or between two batches of statements (`svm_same.segmentJoin`: also before a large join).
+The goals that are open there, pending jumps and statements not yet proved, each closed over all its variables, become
+the definition
 `name.open_k`, and the segment proves `name.open_k → name.open_(k-1)`; the first one proves
 `name.open_1 → statement`, and one that leaves nothing open has no premise. So `name.part_1 (name.part_2 … )` is a
 proof of the statement.

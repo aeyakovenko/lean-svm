@@ -27,6 +27,12 @@ register_option svm_same.threads : Nat := {
   descr := "svm_same: how many statements of a block are proved at the same time. More of them take less time on a \
     function with many statements and more memory; the proof is the same." }
 
+register_option svm_same.segmentJoin : Nat := {
+  defValue := 0
+  descr := "svm_same: in `svm_segment`, stop also before a join of this many jumps or more where the segment has \
+    proved a statement, so that a large join starts a segment of its own. 0 for none. A join that comes first in a \
+    segment is made there." }
+
 register_option svm_same.segment : Nat := {
   defValue := 0
   descr := "svm_same: the most statements that one process proves, or 0 for no limit. A count, so that it is reached \
@@ -6321,6 +6327,13 @@ elab_rules : tactic
           | throwError "svm_same: the blocks call each other"
         let (n, _, jumps) := pending[i]!
         let beside := (pending.eraseIdx! i).filter (·.1 == n)
+        -- A large join is not made after other work in one segment: it is where memory and time are used up, and
+        -- what stands before it is then not lost with it. Counted before `reachable`, which closes goals.
+        if let some part := segment then
+          let many := svm_same.segmentJoin.get (← getOptions)
+          if 0 < many && 0 < (← get).proved && many ≤ jumps.size + (beside.map (·.2.2.size)).sum then
+            part.stop
+            break
         let found ← (#[jumps] ++ beside.map (·.2.2)).mapM Same.reachable
         modify fun s => { s with jumps := s.jumps.filter (·.1 != n) }
         let before := found.flatten.size
