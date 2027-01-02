@@ -120,13 +120,15 @@ private partial def proofOf (ts proofs : Array Expr) (lo hi : Nat) : Expr :=
     mkApp4 (mkConst ``And.intro) (conjunction ts lo mid) (conjunction ts mid hi)
       (proofOf ts proofs lo mid) (proofOf ts proofs mid hi)
 
-/-- The proof of statement `i` from a proof `h` of the conjunction. -/
-private partial def projection (ts : Array Expr) (h : Expr) (i lo hi : Nat) : Expr :=
+/-- The proof of statement `i` from a proof `h` of the conjunction of `hi - lo` of them. The parts are taken by
+`Expr.proj`, which says nothing about the conjunction: `And.left` and `And.right` take both halves as arguments, and a
+proof that holds all of them, one for each open goal, costs the square of their number to close over and to check. -/
+private partial def projection (h : Expr) (i lo hi : Nat) : Expr :=
   if hi ≤ lo + 1 then h
   else
     let mid := (lo + hi) / 2
-    let (side, lo', hi') := if i < mid then (``And.left, lo, mid) else (``And.right, mid, hi)
-    projection ts (mkApp3 (mkConst side) (conjunction ts lo mid) (conjunction ts mid hi) h) i lo' hi'
+    let (side, lo', hi') := if i < mid then (0, lo, mid) else (1, mid, hi)
+    projection (.proj ``And side h) i lo' hi'
 
 /-- The statements of a conjunction of `n` of them, as `conjunction` has built it. -/
 private partial def leaves (e : Expr) (n : Nat) (found : Array Expr) : MetaM (Array Expr) := do
@@ -221,7 +223,7 @@ private def hooks (base : Name) (k limit : Nat) (state : String) (left : IO.Ref 
         -- A local with a value stands in the statement as a `let`, which takes no argument.
         let lctx ← getLCtx
         let xs := lctx.getFVars.filter fun x => ((lctx.get! x.fvarId!).value? (allowNondep := true)).isNone
-        g.assign (mkAppN (projection statements premise i 0 statements.size) xs)
+        g.assign (mkAppN (projection premise i 0 statements.size) xs)
     left.modify ({ · with premise := some (premise.fvarId!, mkConst held) })
     modify fun s => { s with jumps := #[], opened := #[] }
   premise := return (← left.get).premise
