@@ -6323,6 +6323,31 @@ theorem neverErr0_sysSetReturnData (p len : UInt64) : NeverErr0 (sysSetReturnDat
     decide
   · cases h
 
+theorem neverErr0_sysMemset (a b c : UInt64) : NeverErr0 (sysMemset a b c) := by
+  intro s e s' h
+  unfold sysMemset at h
+  split at h
+  · cases h
+    decide
+  · cases h
+
+theorem neverErr0_sysMemcpy (a b c : UInt64) : NeverErr0 (sysMemcpy a b c) := by
+  intro s e s' h
+  unfold sysMemcpy at h
+  split at h
+  · cases h
+    decide
+  · split at h
+    all_goals cases h
+
+theorem neverErr0_sysMemcmp (a b c d : UInt64) : NeverErr0 (sysMemcmp a b c d) := by
+  intro s e s' h
+  unfold sysMemcmp at h
+  split at h
+  · cases h
+    decide
+  · cases h
+
 theorem neverErr0_sysInvokeSignedC (ix infos n seeds k : UInt64) : NeverErr0 (sysInvokeSignedC ix infos n seeds k) := by
   intro s e s' h
   unfold sysInvokeSignedC at h
@@ -6448,6 +6473,9 @@ macro_rules
                  | with_reducible exact neverErr0_sysCreateProgramAddress _ _ _ _
                  | with_reducible exact neverErr0_sysTryFindProgramAddress _ _ _ _ _
                  | with_reducible exact neverErr0_sysInvokeSignedC _ _ _ _ _
+                 | with_reducible exact neverErr0_sysMemset _ _ _
+                 | with_reducible exact neverErr0_sysMemcpy _ _ _
+                 | with_reducible exact neverErr0_sysMemcmp _ _ _ _
                  | exact neverErr0_total (next_total _)
                  | exact neverErr0_total (skip_total _ _)
                  | exact neverErr0_total (pubkeyEq_total _ _)

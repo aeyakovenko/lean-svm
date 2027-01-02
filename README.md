@@ -152,17 +152,17 @@ What is **proved** and what is only **checked** differ between the commands.
   stack: the stack cell and the saved registers. The source does not have these words, so a program that reads them
   can do something else than its source says. `--certify` refuses stores that may reach them, by a check without a
   theorem, and **does not check loads**.
-- `lake exe lean-svm certify <Module> <entry> --check-spill <program.so>` checks this premise for loads and stores and
-  names the first place that it refuses. A correct program can be refused too. Where an address is read from data,
-  `inputAddr` checks it.
+- `lake exe lean-svm certify <Module> <entry> --check-spill <program.so>` checks this premise for loads, stores and
+  the pointers of `memset`, `memcpy` and `memcmp`, and names the first place that it refuses. A correct program can
+  be refused too. Where an address is read from data, `inputAddr` checks it.
 - `lake exe lean-svm certify <Module> <entry> --kernel-proof` **writes the theorem** that puts them together for one
   program, and the Lean kernel checks it: `CertifiedElf suppliedElf entry`
   ([`Svm/ElfStep.lean`](LeanSVM/Svm/ElfStep.lean)), about the bytes of the `.so`. It includes the check of
   `--check-spill`, and refuses a program that may show the private words to a program it calls. Programs with `.rodata`
-  get the older `ChainRefines`. A program with stack buffers may call the log, clock, rent and compute-unit syscalls and,
-  within the limits that [AUDIT.md](AUDIT.md) names under "Not covered", other programs. With `--write-only <folder>`
-  it writes the modules of the certificate and stops with exit code 3: nothing is proved. The same command with
-  `--written <folder>` instead proves them.
+  get the older `ChainRefines`. A program with stack buffers may call the log, clock, rent, compute-unit, program-address
+  and memory syscalls and, within the limits that [AUDIT.md](AUDIT.md) names under "Not covered", other programs.
+  With `--write-only <folder>` it writes the modules of the certificate and stops with exit code 3: nothing is proved.
+  The same command with `--written <folder>` instead proves them.
 
 ### 1. Link-by-Link Chain
 

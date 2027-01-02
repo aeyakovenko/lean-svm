@@ -1,9 +1,10 @@
 /-
-  LeanSVM.Compiler.AllocHostSafe (`lean-svm#173`): the host-safety check of a program with `alloc`: the log, clock
-  and rent calls, whose pointers the spill check passes, and the two program-address calls, whose arguments
+  LeanSVM.Compiler.AllocHostSafe (`lean-svm#173`): the host-safety check of a program with `alloc`: the log, clock,
+  rent and memory calls, whose pointers the spill check passes, and the two program-address calls, whose arguments
   `PdaWitness.checkPdaArgs` follows.
 -/
 import LeanSVM.Compiler.HostSafeCert
+import LeanSVM.Compiler.MemHostSafe
 import LeanSVM.Compiler.PdaWitness
 
 set_option autoImplicit false
@@ -17,10 +18,10 @@ open RuntimeHostSafety RuntimeHostHandlers LowerSyscallFraming HostSafePrimitive
 
 def pdaSyscalls : List String := ["sol_create_program_address", "sol_try_find_program_address"]
 
-/-- A program with `alloc` whose host calls are logs, the clock, the rent, the program-address calls and calls to
-other programs. -/
+/-- A program with `alloc` whose host calls are logs, the clock, the rent, the memory calls, the program-address calls
+and calls to other programs. -/
 def checkAllocSyscalls (p : Program) : Bool :=
-  p.allocates && hasOnlySyscallsIn (staticHostSyscalls ++ pdaSyscalls ++ ["sol_invoke_signed_c"]) p &&
+  p.allocates && hasOnlySyscallsIn (staticHostSyscalls ++ memSyscalls ++ pdaSyscalls ++ ["sol_invoke_signed_c"]) p &&
     (p.rodata.size == 0 || !programUsesSyscall p "sol_invoke_signed_c")
 
 /-- What the host-safety check asks about calls to other programs: at every reached one, the call reads the same from
@@ -45,12 +46,12 @@ theorem invokeSafe_of_private_empty {p : Program} {ec : FuncCert} {hs : List Fun
     (empty : ∀ a, ¬ x.privateRegion a) : InvokeSafe p ec hs x :=
   fun _ _ _ _ _ _ _ _ _ _ _ _ _ _ => .inl empty
 
-/-- A program with `alloc`. Where the clock and the rent are written, the spill check has checked (`sysvarPtrOk`);
-the arguments of the program-address calls are followed by `checkPdaArgs`, which takes its input pointers from the
-spill certificate. -/
+/-- A program with `alloc`. Where the clock and the rent are written, the spill check has checked (`sysvarPtrOk`), and
+where the memory calls read and write too (`memArgsOk`); the arguments of the program-address calls are followed by
+`checkPdaArgs`, which takes its input pointers from the spill certificate. -/
 def checkHostSafeAlloc (fcert : FrameLayoutCert) (ec : FuncCert) (hs : List FuncCert) (initStackSp : Int)
     (scert : SpillProgCert) (p : Program) : Bool :=
-  checkAllocSyscalls p && (hasOnlySyscallsIn staticHostSyscalls p ||
+  checkAllocSyscalls p && (hasOnlySyscallsIn (staticHostSyscalls ++ memSyscalls) p ||
     PdaWitness.checkPdaArgs (spillSites fcert ec hs initStackSp scert p PdaWitness.isPdaSym) p)
 
 theorem syscallRodataOk_of_checkAllocSyscalls {fcert : FrameLayoutCert} {scert : SpillProgCert} {p : Program}
@@ -61,16 +62,18 @@ theorem syscallRodataOk_of_checkAllocSyscalls {fcert : FrameLayoutCert} {scert :
   simp only [checkAllocSyscalls, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, Bool.not_eq_true'] at hAlloc
   obtain ⟨⟨allocates, only⟩, empty | calls⟩ := hAlloc
   · exact Or.inr (Or.inl empty)
-  refine Or.inr (Or.inr ⟨checkSpillProgFrame_allocLo hProg allocates, fun _ _ sym _ _ _ _ hr => ?_⟩)
+  refine Or.inr (Or.inr (Or.inl ⟨checkSpillProgFrame_allocLo hProg allocates, fun _ _ sym _ _ _ _ hr => ?_⟩))
   have mem := syscall_sym_mem_of_hasOnlySyscallsIn only hr
   have other : sym ≠ "sol_invoke_signed_c" := by
     intro eq
     subst eq
     rw [programUsesSyscall_of_reach hr] at calls
     cases calls
-  simp only [staticHostSyscalls, pdaSyscalls, List.cons_append, List.nil_append, List.mem_cons, List.not_mem_nil,
-    or_false, other] at mem ⊢
-  exact mem
+  simp only [List.mem_append, List.mem_singleton, other, or_false] at mem
+  rcases mem with (static | memory) | pda
+  · exact Or.inr (List.mem_append_left pdaSyscalls static)
+  · exact Or.inl (isMemSym_of_mem memory)
+  · exact Or.inr (List.mem_append_right staticHostSyscalls pda)
 
 /-- `HostSafePriv` of a program with `alloc`: the pointers are those the spill check passed. -/
 theorem hostSafe_of_checkHostSafeAlloc {fcert : FrameLayoutCert} {scert : SpillProgCert} {p : Program}
@@ -101,8 +104,8 @@ theorem hostSafe_of_checkHostSafeAlloc {fcert : FrameLayoutCert} {scert : SpillP
     have mem := syscall_sym_mem_of_hasOnlySyscallsIn static (reach_to_irReach hr.toReach)
     simp only [PdaWitness.isPdaSym, Bool.or_eq_true, beq_iff_eq] at isPda
     rcases isPda with rfl | rfl
-    · simp [staticHostSyscalls] at mem
-    · simp [staticHostSyscalls] at mem
+    · simp [staticHostSyscalls, memSyscalls] at mem
+    · simp [staticHostSyscalls, memSyscalls] at mem
   have apart : ∀ n, sysvarSlotBytes? sym = .some n →
       (evalCallArgs ir args).1.toNat + n ≤ 2 ^ 64 ∧
       BufferSeparated (evalCallArgs ir args).1 n (ProgramEndToEnd.ActiveAndSaved fc ir.stackPtr saved) := by
@@ -120,8 +123,13 @@ theorem hostSafe_of_checkHostSafeAlloc {fcert : FrameLayoutCert} {scert : SpillP
       omega
     have := away (a.toNat - (evalCallArgs ir args).1.toNat) (by have := inside.1; have := inside.2; omega)
     rwa [at_] at this
-  simp only [staticHostSyscalls, pdaSyscalls, List.cons_append, List.nil_append, List.mem_cons, List.not_mem_nil,
-    or_false] at allowed
+  by_cases isMem : isMemSym sym = true
+  · have away := reach_mem_apart walk? hWalk hLay hCert hSpLo hSpHi hProg hPrivEq hInit hZero hr isMem
+      (Or.inl some)
+    exact memArgs_safe isMem (away.mono fun a h => .inl (hD a h)) (away.mono fun a h => .inl (hD a (hActive a h)))
+  have other : (sym ∈ memSyscalls) = False := eq_false fun h => isMem (isMemSym_of_mem h)
+  simp only [List.mem_append, other, or_false] at allowed
+  simp only [staticHostSyscalls, pdaSyscalls, List.mem_cons, List.not_mem_nil, or_false, or_assoc] at allowed
   rcases allowed with rfl | rfl | rfl | rfl | rfl | rfl | rfl
   · trivial
   · trivial

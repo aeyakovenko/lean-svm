@@ -65,6 +65,34 @@ example (m : LeanSVM.Compiler.LowerSource.MonoProgram) (ro : MonoRodata) (call :
         [(1, .scalar ACC_MEM_LO)] [] mc
       = some (.refused Err.invalidArgument mc) := rfl
 
+/-! The memory calls: a fill at address 0, a copy whose ends overlap, a result that is not aligned (lean-svm#329). -/
+
+example (m : LeanSVM.Compiler.LowerSource.MonoProgram) (ro : MonoRodata) (call : Calls) (mc : MonoMach)
+    (rest : LeanSVM.Compiler.LowerSource.MonoCode) :
+    denoteR m ro call (.letBind 4 (.externCall "sol_memset_" [.var 1, .var 2, .var 3]) rest)
+        [(1, .scalar 0), (2, .scalar 7), (3, .scalar 8)] [] mc
+      = some (.refused Err.invalidInstructionData mc) := rfl
+
+example (m : LeanSVM.Compiler.LowerSource.MonoProgram) (ro : MonoRodata) (call : Calls) (mc : MonoMach)
+    (rest : LeanSVM.Compiler.LowerSource.MonoCode) :
+    denoteR m ro call (.letBind 4 (.externCall "sol_memcpy_" [.var 1, .var 2, .var 3]) rest)
+        [(1, .scalar (ACC_MEM_LO + 8)), (2, .scalar ACC_MEM_LO), (3, .scalar 16)] [] mc
+      = some (.refused Err.invalidInstructionData mc) := rfl
+
+example (m : LeanSVM.Compiler.LowerSource.MonoProgram) (ro : MonoRodata) (call : Calls) (mc : MonoMach)
+    (rest : LeanSVM.Compiler.LowerSource.MonoCode) :
+    denoteR m ro call (.letBind 5 (.externCall "sol_memcmp_" [.var 1, .var 2, .var 3, .var 4]) rest)
+        [(1, .scalar ACC_MEM_LO), (2, .scalar ACC_MEM_LO), (3, .scalar 16), (4, .scalar (ACC_MEM_LO + 1))] [] mc
+      = some (.refused Err.invalidArgument mc) := rfl
+
+/-! The host check of a program without `alloc` takes no function with locals in its frame: the spill check lets a
+memory call through there, and its pointers are not known to be apart from the saved registers. -/
+
+open LeanSVM.Compiler LeanSVM.Compiler.SpillReachability in
+example : HostSafeCert.checkHostSafeMem syscallInitProg = false ∧
+    HostSafeCert.checkHostSafeMem { syscallInitProg with
+      helpers := #[siblingSpillB, { syscallInitHelperA with stackAllocBytes := 0 }] } = true := by decide +kernel
+
 /-! Calls nested 33 deep, one more than the certifier supports. -/
 
 @[noinline] def deep0 (input : Ptr) : SolanaM Unit := storeU64 input 0 0

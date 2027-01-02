@@ -490,6 +490,55 @@ theorem hostSafe_of_checkHostSafePure {p : Program} {ec : FuncCert} {hs : List F
     {priv : Ptr → Prop} {x : Input} (hPure : checkHostSafePure p = true) :
     HostSafePriv p ec hs priv x :=
   hostSafePriv_of_pureLogSyscalls hPure
+/-- A log, clock or rent call keeps the `.rodata` mirror. -/
+theorem staticCall_mirror {fcert : FrameLayoutCert} {p : Program} {x : Input}
+    {f dst sym args ss ir env rv mem' env'} (hCR : checkClockRentInFrame p = true)
+    (hLay : checkFrameLayout fcert p = true)
+    (hSpLo : STACK_MEM_LO.toNat + fcert.maxFrameBytes ≤ x.initStackSp.toNat)
+    (hSpHi : x.initStackSp.toNat + 4096 * fcert.maxDepth ≤ STACK_MEM_HI.toNat)
+    (hRoBound : x.rodataBase.toNat + p.rodata.size ≤ STACK_MEM_LO.toNat) (static : sym ∈ staticHostSyscalls)
+    (hr : IRReach p x f (.stmts (.syscall dst sym args :: ss)) ir env)
+    (hCall : solanaSyscallSem.call sym (evalCallArgs ir args) ir.mem env = some (rv, mem', env'))
+    (hMir : RodataMirror ir.mem x.rodataBase p.rodata) : RodataMirror mem' x.rodataBase p.rodata := by
+  simp only [staticHostSyscalls, List.mem_cons, List.not_mem_nil, or_false] at static
+  rcases static with rfl | rfl | rfl | rfl
+  · exact rodataMirror_pureSyscall (Or.inl rfl) hCall hMir
+  · exact rodataMirror_pureSyscall (Or.inr (Or.inl rfl)) hCall hMir
+  · exact rodataMirror_clock_above_stack hCall hRoBound
+      (Or.inr (clockRent_arg_in_frame 40 hCR hLay hSpLo hSpHi rfl hr).1) hMir
+  · exact rodataMirror_rent_above_stack hCall hRoBound
+      (Or.inr (clockRent_arg_in_frame 24 hCR hLay hSpLo hSpHi rfl hr).1) hMir
+/-- The arguments of a log, clock or rent call are safe. -/
+theorem staticCall_safe {fcert : FrameLayoutCert} {p : Program} {ec : FuncCert} {hs : List FuncCert} {x : Input}
+    {vis priv : Ptr → Prop} {irMem machMem : Memory} {f fc d saved dst sym args ss ir env}
+    (hCR : checkClockRentInFrame p = true) (hLay : checkFrameLayout fcert p = true)
+    (hCert : checkCertFrames fcert ec hs = true) (hMatch : checkCertAllocMatch p ec hs = true)
+    (hSpLo : STACK_MEM_LO.toNat + fcert.maxFrameBytes ≤ x.initStackSp.toNat)
+    (hSpHi : x.initStackSp.toNat + 4096 * fcert.maxDepth ≤ STACK_MEM_HI.toNat) (static : sym ∈ staticHostSyscalls)
+    (hReach : Reach p ec hs x f fc d saved (.stmts (.syscall dst sym args :: ss)) ir env) :
+    SyscallArgsSafe vis (ActiveAndSaved fc ir.stackPtr saved) priv sym (evalCallArgs ir args) env irMem machMem := by
+  have hIR := reach_to_irReach hReach
+  have hAllocEq := reach_allocBytes_eq hMatch hReach
+  have hBaseLe : f.stackAllocBytes ≤ fcBase fc := by
+    unfold fcBase alignedBaseStack
+    rw [hAllocEq]
+    omega
+  have hBaseMax : fcBase fc ≤ 4096 := by
+    have hMaxF := (checkFrameLayout_parts hLay).2.1
+    have hFLe := (irReach_stackPtr_ge hLay hSpLo hSpHi hIR).1
+    unfold fcBase alignedBaseStack
+    rw [hAllocEq]
+    omega
+  simp only [staticHostSyscalls, List.mem_cons, List.not_mem_nil, or_false] at static
+  rcases static with rfl | rfl | rfl | rfl
+  · trivial
+  · trivial
+  · have hB := clockRent_arg_in_frame 40 hCR hLay hSpLo hSpHi rfl hIR
+    exact syscallArgsSafe_clock_of_frameSlot hLay hCert hSpLo hSpHi hReach hBaseMax
+      (Nat.le_trans (Nat.sub_le_sub_left hBaseLe _) hB.2.1) hB.2.2
+  · have hB := clockRent_arg_in_frame 24 hCR hLay hSpLo hSpHi rfl hIR
+    exact syscallArgsSafe_rent_of_frameSlot hLay hCert hSpLo hSpHi hReach hBaseMax
+      (Nat.le_trans (Nat.sub_le_sub_left hBaseLe _) hB.2.1) hB.2.2
 /-- Discharges
     `SyscallPreservesRodata p x` from `checkHostSafe p = true` + `HostSyscallExtraWitness`. -/
 theorem syscallPreservesRodata_of_checkHostSafe {fcert : FrameLayoutCert} {p : Program}
@@ -502,14 +551,10 @@ theorem syscallPreservesRodata_of_checkHostSafe {fcert : FrameLayoutCert} {p : P
   simp only [checkHostSafe, Bool.and_eq_true] at hSafe
   intro f dst sym args ss ir env rv mem' env' hr hCall hMir
   have hMem := syscall_sym_mem_of_hasOnlySyscallsIn hSafe.1 hr
-  simp only [supportedHostSyscalls, List.mem_cons, List.not_mem_nil, or_false] at hMem
-  rcases hMem with rfl | rfl | rfl | rfl | rfl | rfl | rfl
-  · exact rodataMirror_pureSyscall (Or.inl rfl) hCall hMir
-  · exact rodataMirror_pureSyscall (Or.inr (Or.inl rfl)) hCall hMir
-  · exact rodataMirror_clock_above_stack hCall hRoBound
-      (Or.inr (clockRent_arg_in_frame 40 hSafe.2 hLay hSpLo hSpHi rfl hr).1) hMir
-  · exact rodataMirror_rent_above_stack hCall hRoBound
-      (Or.inr (clockRent_arg_in_frame 24 hSafe.2 hLay hSpLo hSpHi rfl hr).1) hMir
+  rcases List.mem_append.1 (show sym ∈ staticHostSyscalls ++ _ from hMem) with static | hMem
+  · exact staticCall_mirror hSafe.2 hLay hSpLo hSpHi hRoBound static hr hCall hMir
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hMem
+  rcases hMem with rfl | rfl | rfl
   · exact hExtra.sha256Rodata (programUsesSyscall_of_reach hr) f dst args ss ir env rv mem' env' hr hCall hMir
   · exact rodataMirror_pureSyscall (Or.inr (Or.inr (Or.inr rfl))) hCall hMir
   · exact hExtra.cpiRodata (programUsesSyscall_of_reach hr) f dst args ss ir env rv mem' env' hr hCall hMir
@@ -527,27 +572,10 @@ theorem hostSafe_of_checkHostSafe {fcert : FrameLayoutCert} {p : Program}
   have hReach := hr.toReach
   have hIR := reach_to_irReach hReach
   have hMem := syscall_sym_mem_of_hasOnlySyscallsIn hSafe.1 hIR
-  simp only [supportedHostSyscalls, List.mem_cons, List.not_mem_nil, or_false] at hMem
-  have hAllocEq := reach_allocBytes_eq hMatch hReach
-  have hBaseLe : f.stackAllocBytes ≤ fcBase fc := by
-    unfold fcBase alignedBaseStack
-    rw [hAllocEq]
-    omega
-  have hBaseMax : fcBase fc ≤ 4096 := by
-    have hMaxF := (checkFrameLayout_parts hLay).2.1
-    have hFLe := (irReach_stackPtr_ge hLay hSpLo hSpHi hIR).1
-    unfold fcBase alignedBaseStack
-    rw [hAllocEq]
-    omega
-  rcases hMem with rfl | rfl | rfl | rfl | rfl | rfl | rfl
-  · trivial
-  · trivial
-  · have hB := clockRent_arg_in_frame 40 hSafe.2 hLay hSpLo hSpHi rfl hIR
-    exact syscallArgsSafe_clock_of_frameSlot hLay hCert hSpLo hSpHi hReach hBaseMax
-      (Nat.le_trans (Nat.sub_le_sub_left hBaseLe _) hB.2.1) hB.2.2
-  · have hB := clockRent_arg_in_frame 24 hSafe.2 hLay hSpLo hSpHi rfl hIR
-    exact syscallArgsSafe_rent_of_frameSlot hLay hCert hSpLo hSpHi hReach hBaseMax
-      (Nat.le_trans (Nat.sub_le_sub_left hBaseLe _) hB.2.1) hB.2.2
+  rcases List.mem_append.1 (show sym ∈ staticHostSyscalls ++ _ from hMem) with static | hMem
+  · exact staticCall_safe hSafe.2 hLay hCert hMatch hSpLo hSpHi static hReach
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hMem
+  rcases hMem with rfl | rfl | rfl
   · exact hExtra.sha256Host (programUsesSyscall_of_reach hIR) f fc d saved dst args ss D ir env
       hr hAct hD machMem hAgree hHostPriv
   · exact hExtra.setReturnDataHost (programUsesSyscall_of_reach hIR) f fc d saved dst args ss D ir env

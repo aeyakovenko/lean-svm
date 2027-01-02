@@ -995,7 +995,9 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     fail "return data set before the end (the syscall witness, not the read-back, refuses such a program first)"
   | .letBind v (.externCall sym args) (.letBind v' (.ctor 0 [.erased, .erased]) rest) => do
     -- A syscall without an answer.
-    let some (act, name) := [("sol_log_compute_units_", "sysLogComputeUnits", "logUnits")].lookup sym
+    let some (act, name) := [("sol_log_compute_units_", "sysLogComputeUnits", "logUnits"),
+        ("sol_memset_", "sysMemset", "memset"), ("sol_memcpy_", "sysMemcpy", "memcpy"),
+        ("sol_memcmp_", "sysMemcmp", "memcmp")].lookup sym
       | fail s!"the syscall {sym}"
     let some vars := args.mapM (fun a => match a with | .var p => some p | _ => none)
       | fail s!"{sym} with an erased argument"

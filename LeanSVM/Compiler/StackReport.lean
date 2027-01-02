@@ -5,7 +5,7 @@ import LeanSVM.Compiler.ReplayLayout
 import LeanSVM.Compiler.SpillCertSynth
 
 /-!
-# Do loads and stores stay off the private words of the stack? (lean-svm#273)
+# Do loads, stores and memory calls stay off the private words of the stack? (lean-svm#273)
 
 The gate of `build --certify` looks at stores only. A load through an address that the program did not check can read the
 stack cell or a saved register, where the source reads something else. `certify --kernel-proof` refuses such a program,
@@ -50,7 +50,8 @@ private def refusalIn (p : Program) (layout : FrameLayoutCert) (ec : FuncCert) (
     let cert := SpillCertSynth.synthSpillProgCert p sp layout.maxDepth true
     if checkSpillProgFrame layout ec hs sp cert p then none else some (spillRefusal layout ec hs sp cert p)
 
-/-- The first place where the check of `certify --kernel-proof` refuses a load or store. The optimized program must stay
+/-- The first place where the check of `certify --kernel-proof` refuses a load, a store or a memory call. The
+optimized program must stay
 off the saved registers and, if it has stack buffers, the rewrite of the raw program off the stack cell. -/
 def refusal (res : CertifiedCompileResult) : Option String :=
   let raw := res.rawProg

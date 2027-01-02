@@ -3951,6 +3951,12 @@ def spillStoreBodyPreservesHeader (env : SpillEnv) (dst : SpillVal) (n : Nat) : 
   | _ => false
 def spillStorePreservesHeader (spHi : Int) (env : SpillEnv) (dst : SpillVal) (n : Nat) : Bool :=
   spillPtrBelowAccLo spHi dst n || spillStoreBodyPreservesHeader env dst n
+/-- A call that writes as many bytes at `dst` as `len` says writes them below the accounts. -/
+def fillsBelowAccLo (spHi : Int) (dst len : SpillVal) : Bool :=
+  match len with
+  | .const n => decide (0 < n.toNat) && spillPtrBelowAccLo spHi dst n.toNat
+  | .range _ h | .bits _ h _ _ => decide (0 < h) && spillPtrBelowAccLo spHi dst h.toNat
+  | _ => false
 def syscallPreservesAccClean (spHi : Int) (env : SpillEnv) (sym : String) (args : Array VReg) : Bool :=
   let a (i : Nat) := (args[i]?.map env.get).getD .unknown
   match sym with
@@ -3963,6 +3969,7 @@ def syscallPreservesAccClean (spHi : Int) (env : SpillEnv) (sym : String) (args 
       spillPtrBelowAccLo spHi (a 3) 32 && spillPtrBelowAccLo spHi (a 4) 1
   | "sol_create_program_address" => spillPtrBelowAccLo spHi (a 3) 32
   | "sol_invoke_signed_c" => a 2 == .const 0
+  | "sol_memset_" | "sol_memcpy_" => fillsBelowAccLo spHi (a 0) (a 2)
   | _ => false
 def spillStmtClean (spLo spHi : Int) (env : SpillEnv) (s : Stmt) (accClean : Bool := true) : Bool :=
   match s with
@@ -9191,6 +9198,77 @@ theorem sysInvokeSignedC_noInfos_mem {ix infos seeds n rc : UInt64} {s t : SvmSt
     s.callerSlots).infos = [] from rfl), List.filterMap_nil, List.any_nil, Bool.false_eq_true,
     ↓reduceIte]
 
+private theorem fillsBelowAccLo_bounds {ws : SpillWalkSpec} {k : Nat} {sp spHi frameLo : Int}
+    {env : SpillEnv} {args : Array VReg} {ir : IRState} (hHi : sp ≤ spHi)
+    (hRegs : ∀ r, (env.get r).ModelsWalk ws k sp frameLo (ir.vregs r))
+    (h : fillsBelowAccLo spHi ((args[0]?.map env.get).getD .unknown) ((args[2]?.map env.get).getD .unknown) = true) :
+    (ProgramRefinement.evalCallArgs ir args).1.toNat + (ProgramRefinement.evalCallArgs ir args).2.2.1.toNat ≤
+      ACC_MEM_LO.toNat := by
+  have len : ((args[2]?.map env.get).getD .unknown).ModelsWalk ws k sp frameLo
+      (ProgramRefinement.evalCallArgs ir args).2.2.1 := by
+    by_cases lt : 2 < args.size
+    · simp only [ProgramRefinement.evalCallArgs, Array.getElem?_eq_getElem lt, Option.map_some, Option.getD_some, lt,
+        ↓reduceDIte]
+      exact hRegs _
+    · simp only [ProgramRefinement.evalCallArgs, Array.getElem?_eq_none (Nat.le_of_not_lt lt), Option.map_none,
+        Option.getD_none, lt, ↓reduceDIte]
+      trivial
+  have below : ∀ n, 0 < n → spillPtrBelowAccLo spHi ((args[0]?.map env.get).getD .unknown) n = true →
+      (ProgramRefinement.evalCallArgs ir args).1.toNat + n ≤ ACC_MEM_LO.toNat :=
+    fun n pos ok => evalCallArg_below_acc 0 pos hHi hRegs ok
+  generalize ((args[2]?.map env.get).getD .unknown) = v at h len
+  unfold fillsBelowAccLo at h
+  cases v
+  case const c =>
+    rw [Bool.and_eq_true, decide_eq_true_eq] at h
+    have eq : (ProgramRefinement.evalCallArgs ir args).2.2.1 = c := len
+    exact eq ▸ below _ h.1 h.2
+  case range l u =>
+    rw [Bool.and_eq_true, decide_eq_true_eq] at h
+    have le : (((ProgramRefinement.evalCallArgs ir args).2.2.1).toNat : Int) ≤ u := len.2
+    have := below _ (by omega) h.2
+    omega
+  case bits l u m c =>
+    rw [Bool.and_eq_true, decide_eq_true_eq] at h
+    have le : (((ProgramRefinement.evalCallArgs ir args).2.2.1).toNat : Int) ≤ u := len.2.1
+    have := below _ (by omega) h.2
+    omega
+  all_goals cases h
+private theorem memset_mem_above_acc {dst val len a : UInt64} {s s' : SvmState}
+    (bound : dst.toNat + len.toNat ≤ ACC_MEM_LO.toNat) (ha : ACC_MEM_LO.toNat ≤ a.toNat)
+    (run : sysMemset dst val len s = .ok () s') : s'.mem a = s.mem a := by
+  unfold sysMemset at run
+  split at run
+  · cases run
+  cases run
+  refine ite_eq_right ?_
+  have := a.toNat_lt
+  rw [UInt64.toNat_sub]
+  omega
+/-- The copy writes at its target only, also when the source wraps. -/
+private theorem memcpy_mem_above_acc {dst src len a : UInt64} {s s' : SvmState}
+    (bound : dst.toNat + len.toNat ≤ ACC_MEM_LO.toNat) (ha : ACC_MEM_LO.toNat ≤ a.toNat)
+    (run : sysMemcpy dst src len s = .ok () s') : s'.mem a = s.mem a := by
+  rw [sysMemcpy_eq_loop] at run
+  split at run
+  · cases run
+  cases run
+  have size := a.toNat_lt
+  have go : ∀ (n : Nat) (st : SvmState), n ≤ len.toNat → (sysMemcpy.loop dst src len n st).mem a = st.mem a := by
+    intro n
+    induction n with
+    | zero => exact fun _ _ => rfl
+    | succ n ih =>
+      intro st le
+      have off : a ≠ dst + UInt64.ofNat (len.toNat - (n + 1)) := by
+        intro eq
+        have eq := congrArg UInt64.toNat eq
+        rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (show len.toNat - (n + 1) < 2 ^ 64 by omega),
+          Nat.mod_eq_of_lt (by omega)] at eq
+        omega
+      rw [sysMemcpy.loop, ih _ (by omega)]
+      exact ite_eq_right fun eq => off (beq_iff_eq.mp eq)
+  exact go _ _ (Nat.le_refl _)
 /-- Any syscall accepted by `syscallPreservesAccClean` preserves all memory at or above `ACC_MEM_LO`. -/
 theorem solanaSyscallSem_preserves_accMem {ws : SpillWalkSpec} {k : Nat} {sp spHi frameLo : Int}
     {env : SpillEnv} {sym : String} {args : Array VReg} {ir : IRState}
@@ -9369,6 +9447,12 @@ theorem solanaSyscallSem_preserves_accMem {ws : SpillWalkSpec} {k : Nat} {sp spH
     obtain ⟨_, s', hR, rfl⟩ := svmStep_u64_some hSys
     rw [zero] at hR
     exact congrFun (sysInvokeSignedC_noInfos_mem hR) a
+  · simp only [CompileProofs.solanaSyscallSem] at hSys
+    obtain ⟨s', hR, rfl⟩ := svmStep_unit_some hSys
+    exact memset_mem_above_acc (fillsBelowAccLo_bounds hHi hRegs hClean) ha hR
+  · simp only [CompileProofs.solanaSyscallSem] at hSys
+    obtain ⟨s', hR, rfl⟩ := svmStep_unit_some hSys
+    exact memcpy_mem_above_acc (fillsBelowAccLo_bounds hHi hRegs hClean) ha hR
   · exact Bool.noConfusion hClean
 private theorem stackPtrFitsCallerBox_models {sp frameLo spLo spHi : Int}
     {ancSpills allSpills written : List (Int × Int)} {a b : SpillVal} {w : UInt64}

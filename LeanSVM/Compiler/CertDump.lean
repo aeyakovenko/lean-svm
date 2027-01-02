@@ -1495,9 +1495,9 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     unless HostSafeCert.checkHostSafeAlloc layout res.entryCert res.helperCerts sp spillCert res.optProg &&
         HostSafeCert.checkHostSafeAlloc cellFrame (CellCheck.noSpill norm.entry)
           (norm.helpers.toList.map CellCheck.noSpill) sp cellSpill norm do
-      throw ("renderCursorCertModule: a program with a stack allocation may call log, clock, rent and the " ++
-        "program-address " ++
-        "calls only, and these with seeds and results in one block's buffer or the input")
+      throw ("renderCursorCertModule: a program with a stack allocation may call log, clock, rent, memset, " ++
+        "memcpy, memcmp and the program-address " ++
+        "calls only, and the last with seeds and results in one block's buffer or the input")
   unless RuntimeFrameSafety.checkFrameLayout layout res.optProg do
     throw "renderCursorCertModule: synthesized FrameLayoutCert failed checkFrameLayout"
   unless RuntimeFrameSafety.checkCertFrames layout res.entryCert res.helperCerts do
@@ -1509,9 +1509,11 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
   unless res.optProg.entry.params == #[entryParam] do
     throw "renderCursorCertModule: entry function does not have single pointer parameter"
   let allocMatch := checkCertAllocMatch res.optProg res.entryCert res.helperCerts
+  -- The memory calls: the spill check above has checked what they read and write.
+  let useMem := !allocates && !usePure && !useStatic && HostSafeCert.checkHostSafeMem res.optProg && allocMatch
   -- Tier 3: dynamic-pointer syscalls. Their run-time facts are stated as `SyscallWitness`.
-  let useWitness := !allocates && !usePure && !useStatic && checkHostSafe res.optProg && allocMatch
-  unless usePure || (useStatic && allocMatch) || useWitness || allocates do
+  let useWitness := !allocates && !usePure && !useStatic && !useMem && checkHostSafe res.optProg && allocMatch
+  unless usePure || (useStatic && allocMatch) || useMem || useWitness || allocates do
     throw "renderCursorCertModule: unsupported syscall or failed checkCertAllocMatch"
   -- The witness is proved in the generated module when the scan succeeds, and is a premise otherwise.
   let witnessRule : Option String :=
@@ -1622,6 +1624,13 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
          "    fun _ _ _ hSp _ _ _ => _root_.LeanSVM.Compiler.HostSafeCert.hostSafe_of_checkHostSafeStatic\n" ++
           "      (fcert := frameCert) (by decide +kernel) (by decide +kernel) (by decide +kernel)\n" ++
           "      (by decide +kernel) (hSp ▸ by decide +kernel) (hSp ▸ by decide +kernel)")
+    else if useMem then
+      pure
+        ("    fun _ _ _ hSp hRo => _root_.LeanSVM.Compiler.HostSafeCert.syscallRodataOk_of_checkHostSafeMem\n" ++
+          "      certHostMem certFrameLayout (hSp ▸ by decide +kernel) (hSp ▸ by decide +kernel) hRo",
+         "    fun _ _ hRic hSp hPriv _ _ => _root_.LeanSVM.Compiler.HostSafeCert.hostSafe_of_checkHostSafeMem\n" ++
+          "      certHostMem certFrameLayout certFrames (by decide +kernel) certSpill\n" ++
+          s!"      (entryParam := {entryParam}) certEntryParams certEntryEnv hRic hSp hPriv")
     else
       pure
         ("    fun x s hRic hSp hRo => .inl (_root_.LeanSVM.Compiler.HostSafeCert.syscallPreservesRodata_of_checkHostSafe\n" ++
@@ -1658,6 +1667,9 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
       "theorem certCellRodata : rawProg.rodata = optReplay.optProg.rodata := by kernel_rfl\n"
     else
       "theorem certNoAlloc : lowerReplay.target.allocates = false := by decide +kernel\n") ++
+    (if useMem then
+      s!"theorem certHostMem : {c}HostSafeCert.checkHostSafeMem optReplay.optProg = true := by decide +kernel\n"
+    else "") ++
     s!"theorem certSysRodata{witnessBinder} :\n" ++ inputAt ++ atEntry ++ roBound ++
     s!"      {c}SpillReachability.SyscallRodataOk spillCert optReplay.optProg x :=\n" ++
     rodataHostLine ++ "\n" ++

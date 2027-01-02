@@ -420,6 +420,49 @@ theorem logUnits_call (mc : MonoMach) :
       | .ok _ s => some (0, s.mem, s.toMeta)
       | .err _ _ => none := rfl
 
+theorem memset_refusal (a b c : UInt64) (mc : MonoMach) : refusal "sol_memset_" [.scalar a, .scalar b, .scalar c] mc
+    = match sysMemset a b c (SvmState.ofMemMeta mc.mem mc.host) with
+      | .err e s => some (e, ⟨s.mem, s.toMeta⟩)
+      | .ok _ _ => none := rfl
+
+theorem memset_call (a b c : UInt64) (mc : MonoMach) :
+    LeanSVM.Compiler.CompileProofs.solanaSyscallSem.call "sol_memset_" (a, b, c, 0, 0) mc.mem mc.host
+      = match sysMemset a b c (SvmState.ofMemMeta mc.mem mc.host) with
+      | .ok _ s => some (0, s.mem, s.toMeta)
+      | .err _ _ => none := by
+  simp only [LeanSVM.Compiler.CompileProofs.solanaSyscallSem]
+  cases sysMemset a b c (SvmState.ofMemMeta mc.mem mc.host)
+  all_goals rfl
+
+theorem memcpy_refusal (a b c : UInt64) (mc : MonoMach) : refusal "sol_memcpy_" [.scalar a, .scalar b, .scalar c] mc
+    = match sysMemcpy a b c (SvmState.ofMemMeta mc.mem mc.host) with
+      | .err e s => some (e, ⟨s.mem, s.toMeta⟩)
+      | .ok _ _ => none := rfl
+
+theorem memcpy_call (a b c : UInt64) (mc : MonoMach) :
+    LeanSVM.Compiler.CompileProofs.solanaSyscallSem.call "sol_memcpy_" (a, b, c, 0, 0) mc.mem mc.host
+      = match sysMemcpy a b c (SvmState.ofMemMeta mc.mem mc.host) with
+      | .ok _ s => some (0, s.mem, s.toMeta)
+      | .err _ _ => none := by
+  simp only [LeanSVM.Compiler.CompileProofs.solanaSyscallSem]
+  cases sysMemcpy a b c (SvmState.ofMemMeta mc.mem mc.host)
+  all_goals rfl
+
+theorem memcmp_refusal (a b c d : UInt64) (mc : MonoMach) :
+    refusal "sol_memcmp_" [.scalar a, .scalar b, .scalar c, .scalar d] mc
+    = match sysMemcmp a b c d (SvmState.ofMemMeta mc.mem mc.host) with
+      | .err e s => some (e, ⟨s.mem, s.toMeta⟩)
+      | .ok _ _ => none := rfl
+
+theorem memcmp_call (a b c d : UInt64) (mc : MonoMach) :
+    LeanSVM.Compiler.CompileProofs.solanaSyscallSem.call "sol_memcmp_" (a, b, c, d, 0) mc.mem mc.host
+      = match sysMemcmp a b c d (SvmState.ofMemMeta mc.mem mc.host) with
+      | .ok _ s => some (0, s.mem, s.toMeta)
+      | .err _ _ => none := by
+  simp only [LeanSVM.Compiler.CompileProofs.solanaSyscallSem]
+  cases sysMemcmp a b c d (SvmState.ofMemMeta mc.mem mc.host)
+  all_goals rfl
+
 /-- A syscall that answers a word, with the success that the compiler builds after it. The syscall the source refuses
 is one the machine traps on. -/
 theorem node_answer {sym : String} {act : SolanaM UInt64}

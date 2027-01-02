@@ -8,7 +8,8 @@
 #      `--write-only` proves nothing and says so; `--written` proves its modules, and refuses a changed or added file.
 #   2. Programs outside the supported class are refused.
 #      `returnDataEntry` (`sol_set_return_data`), `log64Entry` (`sol_log_64_`), `logUnitsEntry`
-#      (`sol_log_compute_units_`), `sha256Entry`, `sha256PairEntry` (two slices)
+#      (`sol_log_compute_units_`), `memInputEntry` and the entries after it (`sol_memset_`, `sol_memcpy_`,
+#      `sol_memcmp_`), `sha256Entry`, `sha256PairEntry` (two slices)
 #      and `clockSlotAndTsEntry` (`sol_get_clock_sysvar` into a stack buffer) pass with no premise, as does
 #      `clockHelperEntry`, which reads `Clock` in a helper.
 #      `branches16Entry` (864 bytes) passes at Lean's default recursion depth.
@@ -39,7 +40,7 @@ lake build lean-svm ${native:+LeanSVM:shared} \
   LeanSVM.Svm.CheckerWalkFixtures.Program Examples.MatcherTrade LeanSVM.Svm.CheckerPromiseFixtures.Program \
   LeanSVM.Svm.CheckerCreateFixtures.Program LeanSVM.Svm.CheckerPdaFixtures.Program LeanSVM.Verify.SignedEntryWithTest \
   LeanSVM.Verify.CreateTokenHandlerTest LeanSVM.Verify.OfferCallTest LeanSVM.Verify.OfferCallDirectTest \
-  Examples.ClockReplay
+  Examples.ClockReplay Examples.CertifySyscalls
 
 bin=.lake/build/bin/lean-svm
 work=.lake/build/check-certify-kernel
@@ -155,6 +156,19 @@ passes "$sys" "$sys.sha256Entry" certifiedElf_so
 passes "$sys" "$sys.sha256PairEntry" certifiedElf_so
 passes "$sys" "$sys.log64Entry" certifiedElf_so
 passes "$sys" "$sys.logUnitsEntry" certifiedElf_so
+# Memory filled, copied and compared: in the input, in stack buffers, in a helper, before the accounts are parsed, from
+# a checked address, on one side of a branch, and beside the clock and a program address.
+for d in memInputEntry memBufferEntry memHelperEntry memBeforeWalkEntry memCheckedEntry memBranchEntry memMixedEntry; do
+  passes "$sys" "$sys.$d" certifiedElf_so
+done
+for d in copy compare units; do
+  passes Examples.CertifySyscalls "Examples.CertifySyscalls.$d" certifiedElf_so
+done
+# A source or a length that the program has not bounded, and the stack cell as a source: `build --certify` accepts them.
+# It refuses the targets itself; `SpillAllocTest` has them for this check.
+for d in memcpyInputPointerEntry memcpyCellEntry memcmpInputPointerEntry memcmpInputLengthEntry; do
+  refused "$sys" "$sys.$d" "statement .*syscall sol_mem"
+done
 # A syscall that can be refused, on one side of a branch.
 passes "$sys" "$sys.refusingReturnDataEntry" certifiedElf_so
 passes "$sys" "$sys.clockSlotAndTsEntry" certifiedElf_so

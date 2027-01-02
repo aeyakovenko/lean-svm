@@ -3,9 +3,8 @@ import LeanSVM.Compiler.SpillCertSynth
 /-!
 # `alloc` in the certificate-checking spill analysis (lean-svm#173)
 
-`checkSpillProgFrame` follows a buffer: loads and stores in it pass, beside a host call that writes into it. A host
-call that reads through a pointer is refused in such a program, except `sol_memcpy_` and `sol_memcmp_`, which are
-judged by what they write.
+`checkSpillProgFrame` follows a buffer: loads and stores in it pass, beside a host call that writes into it. Of the host
+calls that read through a pointer only the memory calls pass in such a program (lean-svm#329).
 -/
 
 set_option autoImplicit false
@@ -145,23 +144,61 @@ def writes : List (String × Array VReg × Array VReg) :=
 /-- info: true -/
 #guard_msgs in #eval writes.all fun (sym, _, over) => !accepted (calls sym over)
 
-/-- `sol_memcpy_` and `sol_memcmp_` reading over the cell, each writing inside the buffer. This check accepts them: it
-looks at what a host call writes, not at what it reads (`syscallKeepsCell`). The program does see the cell, whose
-content differs between SolanaM and sBPF, and what covers that is elsewhere: `LowerStackCell.CellClean`, a premise of
-the `--certify` theorems, is false for such a program, and the kernel-proof path, which discharges it, refuses both
-calls in a program that allocates (`CellCheck.checkHostSafeAlloc`). -/
+/-- `sol_memcpy_` and `sol_memcmp_` reading over the cell, each writing inside the buffer. The program would see the
+cell, whose content differs between SolanaM and sBPF. This check refuses them (`memArgsOk`), so that the kernel-proof
+path can accept the two calls in a program that allocates (lean-svm#329). -/
 def cellReads : List (String × Array VReg) :=
   [("sol_memcpy_", #[1, 2, 3]),
    ("sol_memcmp_", #[2, 1, 3, 1]),
    ("sol_memcmp_", #[1, 2, 3, 1])]
 
-/-- info: [true, true, true] -/
+/-- info: [false, false, false] -/
 #guard_msgs in #eval cellReads.map fun (sym, args) => accepted (calls sym args)
 -- A load of the cell is refused.
 /-- info: false -/
 #guard_msgs in #eval accepted (program #[.constImm 5 stackCell, .load .b8 6 5 0])
 
-/-- Calls that read through a pointer, each with every pointer inside the buffer. -/
+/-! In a program without a buffer the memory calls are checked too: the saved registers must stay as they are, and
+must not be read. `v0` is the input, `v1` an address in the frame, `v2` a word of the input, `v3` the length 16. -/
+
+def plain (sym : String) (args : Array VReg) : Program where
+  entry := { body #[] with
+    blocks := #[{ id := 0, term := .ret 4,
+                  stmts := #[.constImm 1 0x200000FC0, .load .b8 2 0 0, .constImm 3 16, .syscall (some 5) sym args,
+                    .constImm 4 0] }] }
+  helpers := #[]
+  rodata := ByteArray.empty
+
+/-- info: true -/
+#guard_msgs in #eval [("sol_memset_", #[0, 3, 3]), ("sol_memcpy_", #[0, 0, 3]), ("sol_memcmp_", #[0, 0, 3, 0])].all
+  fun (sym, args) => accepted (plain sym args)
+-- Each pointer in turn: an address in the frame, and a value from the input.
+/-- info: true -/
+#guard_msgs in #eval [1, 2].all fun v =>
+  [("sol_memset_", #[v, 3, 3]), ("sol_memcpy_", #[v, 0, 3]), ("sol_memcpy_", #[0, v, 3]), ("sol_memcmp_", #[v, 0, 3, 0]),
+    ("sol_memcmp_", #[0, v, 3, 0]), ("sol_memcmp_", #[0, 0, 3, v])].all fun (sym, args) => !accepted (plain sym args)
+-- A length from the input.
+/-- info: true -/
+#guard_msgs in #eval [("sol_memset_", #[0, 3, 2]), ("sol_memcpy_", #[0, 0, 2]), ("sol_memcmp_", #[0, 0, 2, 0])].all
+  fun (sym, args) => !accepted (plain sym args)
+-- A call with too few arguments.
+/-- info: true -/
+#guard_msgs in #eval [("sol_memset_", #[0, 3]), ("sol_memcpy_", #[0, 0]), ("sol_memcmp_", #[0, 0, 3])].all
+  fun (sym, args) => !accepted (plain sym args)
+
+/-! The ends: a buffer of 32 bytes below the cell, the input, an address that `inputAddr` has checked for 48
+bytes. A pointer below the input, one into the frame and a buffer below the floor are refused, also for no bytes. -/
+
+example : clearSpan (some 131072) (.regionPtr 257976 258040 258008 258008) 32 = true ∧
+    clearSpan (some 131072) (.regionPtr 257976 258040 258008 258008) 33 = false ∧
+    clearSpan none (.inputPtr 4294967264 4294967264) 32 = true ∧
+    clearSpan none (.inputPtr 0 (0xFFFFFFFFFFFFFFFF - 48 - 0x400000000)) 48 = true ∧
+    clearSpan none (.inputPtr 0 (0xFFFFFFFFFFFFFFFF - 48 - 0x400000000)) 50 = false ∧
+    clearSpan none (.inputPtr (-1) 0) 0 = false ∧
+    clearSpan (some 131072) (.stackPtr (-64) 0 (-64) (-64)) 0 = false ∧
+    clearSpan (some 131072) (.regionPtr 131071 258040 131071 131071) 0 = false := by decide +kernel
+
+/-- The other calls that read through a pointer, each with every pointer inside the buffer. -/
 def reads : List (String × Array VReg) :=
   [("sol_log_", #[1, 3]),
    ("sol_set_return_data", #[1, 3]),

@@ -89,8 +89,11 @@ A theorem with premises that nothing satisfies says nothing. Look for the witnes
 
 ## Not covered
 
-- `--kernel-proof` refuses programs with stack buffers that call anything but the log, clock, rent and compute-unit
-  syscalls and, as follows, other programs. It certifies a call to another program only if the call's account infos lie
+- `--kernel-proof` refuses programs with stack buffers that call anything but the log, clock, rent, compute-unit,
+  program-address and memory syscalls and, as follows, other programs. A memory call (`sol_memset_`, `sol_memcpy_`,
+  `sol_memcmp_`), with or without stack buffers, needs pointers into the input or a stack buffer and a length that the
+  program has bounded; a helper whose argument is once the one and once the other is refused. It certifies a call to
+  another program only if the call's account infos lie
   in a stack buffer of the program, and a lemma tagged `calls_clear_lemma` shows what the
   call reads. A program with
   read-only data that calls other programs is not supported yet. Calls:

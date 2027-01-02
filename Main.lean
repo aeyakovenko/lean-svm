@@ -32,8 +32,9 @@ private def usage : String :=
   "  -o <path>         Output Solana sBPF v3 ELF64 .so file path (required for build)\n" ++
   "  --certify         Emit certified pre-peephole ELF (spill-safety, source-bound lowering, .text). Refuses\n" ++
   "                    unsafe stores and does not check loads\n" ++
-  "  --check-spill     Check that loads and stores stay off the stack cells and saved registers, as\n" ++
-  "                    --kernel-proof does, without the proof; names the first place that is refused\n" ++
+  "  --check-spill     Check that loads, stores, memset, memcpy and memcmp stay off the stack cells and\n" ++
+  "                    saved registers, as --kernel-proof does, without the proof; names the first place\n" ++
+  "                    that is refused\n" ++
   "  --certify-strict  Alias for --certify (full strict certification)\n" ++
   "  --require-read-bounds  Fail unless the read-bounds VC passes (implies --certify)\n" ++
   "  --oracle          Run deterministic JSONL differential oracle over stdin/stdout\n" ++
@@ -167,8 +168,8 @@ def main (args : List String) : IO UInt32 := do
         IO.println s!"Frame layout passed (depth {layout.maxDepth}, {path})."
         if flags.head? == some "--check-spill" then
           if let some place := StackReport.refusal res then
-            IO.eprintln s!"spill check failed: {declStr}: loads and stores are not shown to stay off the stack cells \
-              and saved registers, first refused in {place}"
+            IO.eprintln s!"spill check failed: {declStr}: loads, stores and memory calls are not shown to stay off the \
+              stack cells and saved registers, first refused in {place}"
             return 1
           let nh := res.optProg.helpers.size
           IO.println s!"Whole-program spill frame check passed (depth {layout.maxDepth}, helpers {nh})."

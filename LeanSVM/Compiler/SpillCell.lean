@@ -309,31 +309,33 @@ theorem evalIRStmt_keeps_cell {s : Stmt} {ir ir' : IRState} {a : UInt64} (hna : 
       | cases he; rfl
       | cases he
 
+/-- `check` holds of the greatest number that a register of this class can hold. -/
+def upTo (v : SpillVal) (check : Nat → Bool) : Bool :=
+  match v with
+  | .const n => check n.toNat
+  | .range _ h | .bits _ h _ _ => decide (0 ≤ h) && check h.toNat
+  | .accCountGe _ h | .accRem _ h => check h
+  | _ => false
+
 /-- The host calls after which the stack cell is unchanged: every span that they write is below it. What they read is
 not the business of this check. A call that is not listed is refused. -/
 def syscallKeepsCell (spHi : Int) (env : SpillEnv) (sym : String) (args : Array VReg) : Bool :=
   let a (i : Nat) := (args[i]?.map env.get).getD .unknown
-  let upTo (i : Nat) (check : Nat → Bool) : Bool :=
-    match a i with
-    | .const n => check n.toNat
-    | .range _ h | .bits _ h _ _ => decide (0 ≤ h) && check h.toNat
-    | .accCountGe _ h | .accRem _ h => check h
-    | _ => false
   match sym with
   | "sol_log_64_" | "sol_log_compute_units_" => true
-  | "sol_memset_" => upTo 2 fun n => cellSpan spHi (a 0) n
-  | "sol_memcpy_" => upTo 2 fun n => cellSpan spHi (a 0) n
+  | "sol_memset_" => upTo (a 2) fun n => cellSpan spHi (a 0) n
+  | "sol_memcpy_" => upTo (a 2) fun n => cellSpan spHi (a 0) n
   | "sol_memcmp_" => cellSpan spHi (a 3) 4
   | "sol_get_clock_sysvar" => cellSpan spHi (a 0) 40
   | "sol_get_rent_sysvar" => cellSpan spHi (a 0) 24
-  | "sol_get_return_data" => upTo 1 fun n => n == 0 || (cellSpan spHi (a 0) n && cellSpan spHi (a 2) 32)
+  | "sol_get_return_data" => upTo (a 1) fun n => n == 0 || (cellSpan spHi (a 0) n && cellSpan spHi (a 2) 32)
   | "sol_create_program_address" => cellSpan spHi (a 3) 32 && spillInBuffer (a 3)
   | "sol_try_find_program_address" =>
     cellSpan spHi (a 3) 32 && cellSpan spHi (a 4) 1 && spillInBuffer (a 3) && spillInBuffer (a 4)
   | "sol_invoke_signed_c" =>
     cellSpan spHi (a 0) 40 &&
       (a 2 == .const 0 ||
-        upTo 2 fun n => cellSpan spHi (a 1) (56 * n) && spillInBuffer (a 1) && decide (n ≤ 255))
+        upTo (a 2) fun n => cellSpan spHi (a 1) (56 * n) && spillInBuffer (a 1) && decide (n ≤ 255))
   | _ => false
 
 /-- The records of the decoded infos array are 56 bytes apart. -/
@@ -431,12 +433,9 @@ theorem sysInvokeSignedC_mem_away {ix infos n seeds m rc : UInt64} {s t : SvmSta
 
 /-- A register whose value is checked by its upper bound holds at most a number that passed. -/
 private theorem upTo_bound {v : SpillVal} {check : Nat → Bool}
-    (ok : (match v with
-      | .const n => check n.toNat
-      | .range _ h | .bits _ h _ _ => decide (0 ≤ h) && check h.toNat
-      | .accCountGe _ h | .accRem _ h => check h
-      | _ => false) = true) {sp frameLo : Int} {w : UInt64}
+    (ok : upTo v check = true) {sp frameLo : Int} {w : UInt64}
     (hM : v.Models sp frameLo w ∨ Opaque v w) : ∃ n, w.toNat ≤ n ∧ check n = true := by
+  unfold upTo at ok
   by_cases count : ∃ m h, v = .accCountGe m h ∨ v = .accRem m h
   · obtain ⟨m, h, eq⟩ := count
     refine ⟨h, hM.elim (fun plain => ?_) (fun op => op.2.2.2.2 m h eq), ?_⟩
@@ -464,6 +463,236 @@ private theorem upTo_bound {v : SpillVal} {check : Nat → Bool}
   case accCountGe m h => exact absurd ⟨m, h, .inl rfl⟩ count
   case accRem m h => exact absurd ⟨m, h, .inr rfl⟩ count
   all_goals cases ok
+
+/-- How many bytes a pointer of this class can read inside the input, `0` where the class does not say. -/
+def farRoom : SpillVal → Nat
+  | .accWalk false kind => kind.maxOff.toNat
+  | .accWalkOff kind off => if 0 ≤ off then (kind.maxOff - off).toNat else 0
+  | .inputPtr l h => if 0 ≤ l ∧ h < 4294967296 then (4294967296 - h).toNat else 0
+  | _ => 0
+
+/-- What a register of class `v` holds, in a run with or without an account walk. -/
+def ValModelsOpt (walk? : Option SpillWalkSpec) (k : Nat) (sp frameLo : Int)
+    (v : SpillVal) (w : UInt64) : Prop :=
+  match walk? with
+  | none => v.Models sp frameLo w
+  | some ws => v.ModelsWalk ws k sp frameLo w
+
+theorem farRoom_sound {walk? : Option SpillWalkSpec} {k : Nat} {sp frameLo : Int} {v : SpillVal}
+    {w : UInt64} (hMod : ValModelsOpt walk? k sp frameLo v w) (pos : 0 < farRoom v) :
+    ACC_MEM_LO.toNat ≤ w.toNat ∧ w.toNat + farRoom v ≤ 2 ^ 64 := by
+  have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
+  cases v with
+  | accWalk next kind =>
+    cases next with
+    | true => exact absurd pos (Nat.lt_irrefl 0)
+    | false =>
+      change 0 < kind.maxOff.toNat at pos
+      change _ ∧ w.toNat + kind.maxOff.toNat ≤ 2 ^ 64
+      cases walk? with
+      | none =>
+        cases kind <;> simp only [ValModelsOpt, SpillVal.Models, spillAddr] at hMod
+        simp only [WalkKind.maxOff, Int.toNat_natCast]
+        omega
+      | some ws =>
+        have := SpillSafeProofs.accWalk_accRead_of_kind (r := kind.maxOff.toNat) hMod (by omega)
+        omega
+  | accWalkOff kind off =>
+    simp only [farRoom] at pos ⊢
+    split at pos
+    case isFalse => omega
+    rename_i hOff
+    rw [ite_eq_left hOff]
+    cases walk? with
+    | none =>
+      cases kind <;> simp only [ValModelsOpt, SpillVal.Models, spillAddr] at hMod
+      simp only [WalkKind.maxOff] at pos ⊢
+      omega
+    | some ws =>
+      have := SpillSafeProofs.accWalkOff_bounds (n := (kind.maxOff - off).toNat) pos hMod ⟨hOff, by omega⟩
+      omega
+  | inputPtr l h =>
+    simp only [farRoom] at pos ⊢
+    split at pos
+    case isFalse => omega
+    rename_i hC
+    rw [ite_eq_left hC]
+    have models : 0x400000000 + l ≤ (w.toNat : Int) ∧ (w.toNat : Int) ≤ 0x400000000 + h := by
+      cases walk? <;> exact hMod
+    obtain ⟨lower, upper⟩ := models
+    omega
+  | _ => exact absurd pos (Nat.lt_irrefl 0)
+
+/-! ### The memory calls: what they read and write
+
+`sol_memset_`, `sol_memcpy_` and `sol_memcmp_` get their own check: each byte that they read or
+write lies in the input or in a buffer of `alloc`. So it is in no frame, where registers are saved, it is not on the
+stack cell, and it is above `.rodata`. -/
+
+def isMemSym (sym : String) : Bool := sym == "sol_memset_" || sym == "sol_memcpy_" || sym == "sol_memcmp_"
+
+/-- The `n` bytes at a pointer of this class lie in the input, or in a buffer of `alloc` above its floor. An address
+that `inputAddr` has checked has no `farRoom`, but a known end. -/
+def clearSpan (allocLo : Option Int) (v : SpillVal) (n : Nat) : Bool :=
+  decide (0 < farRoom v ∧ n ≤ farRoom v) || match v with
+    | .inputPtr l h => decide (0 ≤ l ∧ 0x400000000 + h + n ≤ 2 ^ 64)
+    | .regionPtr bl bh _ _ => allocLo.any (fun lo => decide (lo ≤ bl ∧ bh ≤ 0x3EFF8)) && spillWritable v n
+    | _ => false
+
+/-- The pointers and the count of a memory call. -/
+def memArgsOk (allocLo : Option Int) (env : SpillEnv) (sym : String) (args : Array VReg) : Bool :=
+  let a (i : Nat) := (args[i]?.map env.get).getD .unknown
+  match sym with
+  | "sol_memset_" => upTo (a 2) fun n => clearSpan allocLo (a 0) n
+  | "sol_memcpy_" => upTo (a 2) fun n => clearSpan allocLo (a 0) n && clearSpan allocLo (a 1) n
+  | "sol_memcmp_" =>
+    clearSpan allocLo (a 3) 4 && upTo (a 2) fun n => clearSpan allocLo (a 0) n && clearSpan allocLo (a 1) n
+  | _ => false
+
+/-- The addresses that no memory call may touch: below the input, and not in the region of the buffers. -/
+def Reserved (allocLo : Option Int) (a : UInt64) : Prop :=
+  a.toNat < ACC_MEM_LO.toNat ∧
+    ∀ lo, allocLo = some lo → (a.toNat : Int) < 0x200001000 + lo ∨ stackCell.toNat ≤ a.toNat
+
+/-- The `n` bytes at `w` do not wrap, and none of them is in `R`. -/
+def SpanApart (R : UInt64 → Prop) (w : UInt64) (n : Nat) : Prop :=
+  w.toNat + n ≤ 2 ^ 64 ∧ ∀ i < n, ¬ R (w + UInt64.ofNat i)
+
+theorem SpanApart.mono {R S : UInt64 → Prop} {w : UInt64} {n m : Nat} (h : SpanApart R w n) (le : m ≤ n)
+    (sub : ∀ a, S a → R a) : SpanApart S w m :=
+  ⟨Nat.le_trans (Nat.add_le_add_left le _) h.1, fun i hi bad => h.2 i (Nat.lt_of_lt_of_le hi le) (sub _ bad)⟩
+
+theorem SpanApart.away {R : UInt64 → Prop} {w a : UInt64} {n : Nat} (h : SpanApart R w n) (ha : R a) :
+    Away w n a := by
+  refine Classical.byContradiction fun no => ?_
+  have noWrap := h.1
+  have := a.toNat_lt
+  unfold Away at no
+  refine h.2 (a.toNat - w.toNat) (by omega) ?_
+  have at_ : w + UInt64.ofNat (a.toNat - w.toNat) = a := by
+    apply UInt64.toNat_inj.mp
+    rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (show a.toNat - w.toNat < 2 ^ 64 by omega),
+      Nat.mod_eq_of_lt (by omega)]
+    omega
+  rwa [at_]
+
+/-- Each span that a memory call reads or writes is apart from `R`. -/
+def MemApart (R : UInt64 → Prop) (sym : String) (a : UInt64 × UInt64 × UInt64 × UInt64 × UInt64) : Prop :=
+  match sym with
+  | "sol_memset_" => SpanApart R a.1 a.2.2.1.toNat
+  | "sol_memcpy_" => SpanApart R a.1 a.2.2.1.toNat ∧ SpanApart R a.2.1 a.2.2.1.toNat
+  | "sol_memcmp_" =>
+    SpanApart R a.2.2.2.1 4 ∧ SpanApart R a.1 a.2.2.1.toNat ∧ SpanApart R a.2.1 a.2.2.1.toNat
+  | _ => False
+
+theorem MemApart.mono {R S : UInt64 → Prop} {sym : String} {a : UInt64 × UInt64 × UInt64 × UInt64 × UInt64}
+    (h : MemApart R sym a) (sub : ∀ x, S x → R x) : MemApart S sym a := by
+  unfold MemApart at h ⊢
+  split at h
+  · exact h.mono (Nat.le_refl _) sub
+  · exact ⟨h.1.mono (Nat.le_refl _) sub, h.2.mono (Nat.le_refl _) sub⟩
+  · exact ⟨h.1.mono (Nat.le_refl _) sub, h.2.1.mono (Nat.le_refl _) sub, h.2.2.mono (Nat.le_refl _) sub⟩
+  · exact h.elim
+
+theorem clearSpan_apart {walk? : Option SpillWalkSpec} {k : Nat} {sp frameLo : Int} {allocLo : Option Int}
+    {v : SpillVal} {w : UInt64} {n : Nat} (held : ValModelsOpt walk? k sp frameLo v w)
+    (ok : clearSpan allocLo v n = true) : SpanApart (Reserved allocLo) w n := by
+  have acc : ACC_MEM_LO.toNat = 0x400000000 := rfl
+  have cell : stackCell.toNat = 8590196728 := by decide
+  have size := w.toNat_lt
+  have at_ : ∀ i < n, w.toNat + n ≤ 2 ^ 64 → (w + UInt64.ofNat i).toNat = w.toNat + i := fun i hi le => by
+    rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (show i < 2 ^ 64 by omega), Nat.mod_eq_of_lt (by omega)]
+  unfold clearSpan at ok
+  rw [Bool.or_eq_true] at ok
+  rcases ok with far | buffer
+  · rw [decide_eq_true_eq] at far
+    obtain ⟨lo, top⟩ := farRoom_sound held far.1
+    refine ⟨by omega, fun i hi bad => ?_⟩
+    have := bad.1
+    rw [at_ i hi (by omega)] at this
+    omega
+  · cases v with
+    | inputPtr l h =>
+      rw [decide_eq_true_eq] at buffer
+      have models : 0x400000000 + l ≤ (w.toNat : Int) ∧ (w.toNat : Int) ≤ 0x400000000 + h := by
+        cases walk? <;> exact held
+      refine ⟨by omega, fun i hi bad => ?_⟩
+      have := bad.1
+      rw [at_ i hi (by omega)] at this
+      omega
+    | regionPtr bl bh l h =>
+      have plain : (SpillVal.regionPtr bl bh l h).Models sp frameLo w := by
+        cases walk? <;> exact held
+      cases allocLo with
+      | none => cases buffer
+      | some lo =>
+        simp only [Option.any_some, spillWritable, spillAddr, Bool.and_eq_true, decide_eq_true_eq] at buffer
+        simp only [SpillVal.Models, spillAddr] at plain
+        refine ⟨by omega, fun i hi bad => ?_⟩
+        have := bad.2 lo rfl
+        rw [at_ i hi (by omega)] at this
+        omega
+    | _ => cases buffer
+
+/-- What `memArgsOk` checks about the classes holds of the registers. -/
+theorem memArgsOk_apart {walk? : Option SpillWalkSpec} {k : Nat} {sp frameLo : Int} {allocLo : Option Int}
+    {env : SpillEnv} {sym : String} {args : Array VReg}
+    {ir : IRState} (held : ∀ r, ValModelsOpt walk? k sp frameLo (env.get r) (ir.vregs r))
+    (ok : memArgsOk allocLo env sym args = true) : MemApart (Reserved allocLo) sym (evalCallArgs ir args) := by
+  let v (i : Nat) := (args[i]?.map env.get).getD .unknown
+  let w (i : Nat) : UInt64 := if h : i < args.size then ir.vregs args[i] else 0
+  have models : ∀ i, ValModelsOpt walk? k sp frameLo (v i) (w i) := fun i => by
+    by_cases h : i < args.size
+    · simp only [v, w, Array.getElem?_eq_getElem h, Option.map_some, Option.getD_some, h, ↓reduceDIte]
+      exact held _
+    · simp only [v, w, Array.getElem?_eq_none (Nat.le_of_not_lt h), Option.map_none, Option.getD_none, h,
+        ↓reduceDIte]
+      cases walk? <;> trivial
+  have span : ∀ i n, clearSpan allocLo (v i) n = true → SpanApart (Reserved allocLo) (w i) n :=
+    fun i _ ok => clearSpan_apart (models i) ok
+  have plain : (v 2).Models sp frameLo (w 2) ∨ Opaque (v 2) (w 2) := by
+    have model := models 2
+    cases walk? with
+    | none => exact Or.inl model
+    | some _ => exact walk_models_or_opaque model
+  have bounded : ∀ check : Nat → Bool, upTo (v 2) check = true → ∃ n, (w 2).toNat ≤ n ∧ check n = true :=
+    fun _ ok => upTo_bound ok plain
+  have both : (upTo (v 2) fun n => clearSpan allocLo (v 0) n && clearSpan allocLo (v 1) n) = true →
+      SpanApart (Reserved allocLo) (w 0) (w 2).toNat ∧ SpanApart (Reserved allocLo) (w 1) (w 2).toNat := fun ok => by
+    obtain ⟨n, le, ok⟩ := bounded _ ok
+    rw [Bool.and_eq_true] at ok
+    exact ⟨(span 0 n ok.1).mono le fun _ h => h, (span 1 n ok.2).mono le fun _ h => h⟩
+  unfold memArgsOk at ok
+  split at ok
+  · obtain ⟨n, le, ok⟩ := bounded _ ok
+    exact (span 0 n ok).mono le fun _ h => h
+  · exact both ok
+  · rw [Bool.and_eq_true] at ok
+    exact ⟨span 3 4 ok.1, both ok.2⟩
+  · cases ok
+
+/-- A memory call whose spans are apart from `R` leaves `R` alone. -/
+theorem memCall_keeps {R : UInt64 → Prop} {sym : String} {a : UInt64 × UInt64 × UInt64 × UInt64 × UInt64}
+    {mem mem' : UInt64 → UInt8} {md env' : CompileProofs.SvmMeta} {rv : UInt64} (apart : MemApart R sym a)
+    (hSys : CompileProofs.solanaSyscallSem.call sym a mem md = some (rv, mem', env')) :
+    ∀ x, R x → mem' x = mem x := by
+  intro x hx
+  unfold MemApart at apart
+  split at apart
+  · simp only [CompileProofs.solanaSyscallSem] at hSys
+    obtain ⟨s', run, rfl⟩ := unit_some hSys
+    exact memset_away _ _ _ _ _ _ (Nat.le_refl _) (apart.away hx) run
+  · simp only [CompileProofs.solanaSyscallSem] at hSys
+    obtain ⟨s', run, rfl⟩ := unit_some hSys
+    exact memcpy_away _ _ _ _ _ _ (Nat.le_refl _) (apart.1.away hx) run
+  · simp only [CompileProofs.solanaSyscallSem] at hSys
+    obtain ⟨s', run, rfl⟩ := unit_some hSys
+    unfold sysMemcmp at run
+    split at run
+    · cases run
+    cases run
+    exact writeU32_away _ _ _ _ (apart.1.away hx)
+  · exact apart.elim
 
 /-- A host call that `syscallKeepsCell` accepts leaves the cell alone. -/
 theorem solanaSyscallSem_keeps_cell {sp spHi frameLo : Int} {env : SpillEnv} {sym : String} {args : Array VReg}

@@ -2,7 +2,8 @@
   LeanSVM.Svm.CertSyscallProg (`lean-svm#173`): smallest handlers reaching each dynamic-pointer
   syscall, plus two that read `Clock` offsets 0 and 32.
   `scripts/check-certify-kernel.sh` dumps their certificates and compiles them. `returnDataEntry`,
-  `log64Entry`, `logUnitsEntry` and `sha256Entry` also pass `--kernel-proof` with no premise. The dumped `invokeEntry` theorem keeps
+  `log64Entry`, `logUnitsEntry`, `sha256Entry` and the `mem…Entry` ones also pass `--kernel-proof` with no premise;
+  the `memcpy…Entry` and `memcmp…Entry` ones are refused. The dumped `invokeEntry` theorem keeps
   `SyscallWitness` and `NamedFrontendTcb` as premises, the dumped clock theorems keep `NamedFrontendTcb`.
 -/
 import LeanSVM
@@ -41,6 +42,97 @@ def logUnitsEntry (input : Ptr) : SolanaM Unit := do
   sysLogComputeUnits
   rawStoreU64 (input + 104) n
   sysLogComputeUnits
+
+/-- Fills, copies and compares 16 bytes of the input, with no stack buffer (lean-svm#329). -/
+def memInputEntry (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 input
+  SolanaM.require (n != 0) 1
+  memset (input + 96) n 16
+  memcpy (input + 112) (input + 96) 16
+  sysMemcmp (input + 112) (input + 200) 16 (input + 128)
+
+/-- The same with stack buffers, over a length from the input that the program has bounded. -/
+def memBufferEntry (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 (input + 96)
+  SolanaM.require (n <= 32) 1
+  let buf ← stackAlloc 32
+  let res ← stackAlloc 8
+  memset buf 7 n
+  memcpy (input + 104) buf n
+  sysMemcmp (input + 200) buf n res
+  let r ← loadU32 res 0
+  rawStoreU64 (input + 136) r.toUInt64
+
+@[noinline] def copyKey (dst src : Ptr) : SolanaM Unit := do
+  let buf ← stackAlloc 32
+  memcpy buf src 32
+  memcpy dst buf 32
+
+/-- The calls in a helper that gets its pointers from the entry. -/
+def memHelperEntry (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 input
+  SolanaM.require (n != 0) 1
+  copyKey (input + 96) (input + 16)
+
+/-- A copy into a stack buffer before the accounts are parsed: what it writes is no account. -/
+def memBeforeWalkEntry (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 (input + 96)
+  SolanaM.require (n <= 32) 1
+  let buf ← stackAlloc 32
+  memset buf 0 32
+  memcpy buf (input + 16) n
+  let (acc, _, _) ← Input.parse1 input
+  let key ← loadU64 buf 0
+  storeU64 acc.dataPtr 0 key
+
+/-- Copies from an address read from the input that `inputAddr` has checked. -/
+def memCheckedEntry (input : Ptr) : SolanaM Unit := do
+  let p ← rawLoadU64 (input + 96)
+  let q ← inputAddr p 48
+  memcpy (input + 104) q 48
+
+/-- A copy on one side of a branch, with code after it. -/
+def memBranchEntry (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 (input + 96)
+  if n > 1 then memcpy (input + 112) (input + 16) 16
+  rawStoreU64 (input + 136) n
+
+/-- The clock, a program address and copies of both, in one program. -/
+def memMixedEntry (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 input
+  SolanaM.require (n != 0) 1
+  let clock ← stackAlloc 40
+  let rc ← sysGetClock clock
+  SolanaM.require (rc == 0) 2
+  let buf ← stackAlloc 64
+  storeU64 buf 0 (buf + 16)
+  storeU64 buf 8 4
+  storeU32 buf 16 0x544f5641
+  let rc ← createProgramAddress buf 1 (input + 16) (buf + 24)
+  SolanaM.require (rc == 0) 3
+  memcpy (input + 96) (buf + 24) 32
+  memcpy (input + 136) clock 40
+
+/-- Copies from an address read from the input, which may be that of a saved register. -/
+def memcpyInputPointerEntry (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 input
+  memcpy (input + 96) n 16
+
+/-- Copies the stack cell, which the source does not have. -/
+def memcpyCellEntry (input : Ptr) : SolanaM Unit := do
+  let buf ← stackAlloc 32
+  memcpy buf (input + 16) 32
+  memcpy (input + 96) 0x20003FFF8 8
+
+/-- Compares with the bytes at an address read from the input. -/
+def memcmpInputPointerEntry (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 input
+  sysMemcmp input n 16 (input + 96)
+
+/-- Compares over a length read from the input, without a bound. -/
+def memcmpInputLengthEntry (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 (input + 96)
+  sysMemcmp input (input + 16) n (input + 104)
 
 /-- Hashes one 8-byte slice. The descriptor `(input + 96, 8)` is written into account memory
     first, so both it and the bytes it names are in account memory for every input. -/
