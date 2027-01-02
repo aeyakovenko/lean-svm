@@ -61,6 +61,10 @@ replaced the old token program); `raise_cpi_nesting_limit_to_8` off.
 
 A program's own theorems may assume more, and name it:
 
+- `DerivedIsTheProgramsOwn` ([`Verify/ProgramSigns.lean`](LeanSVM/Verify/ProgramSigns.lean)): Assumed: when a page names
+  an address that a program derived from given seeds, nobody but that program signs for it, and it is not the
+  incinerator's address. Solana derives such an address with SHA-256 and keeps it off the curve. So it has no private
+  key, and another program could get the same address only through a hash collision.
 - `TokenProgramRule` ([`Verify/TokenRule.lean`](LeanSVM/Verify/TokenRule.lean)): a classic SPL token account changes
   only as the token program changes it. Read from `p-token@v1.0.0`, not proved from its bytecode. Token-2022 and SPL
   multisig are modelled only in part.

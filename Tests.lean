@@ -88,6 +88,7 @@ import LeanSVM.Verify.DispatchCertTest
 import LeanSVM.Verify.TransactionBallotTest
 import LeanSVM.Verify.TransactionKeepingTest
 import LeanSVM.Verify.TransactionVaultTest
+import LeanSVM.Verify.ProgramSignsTest
 import LeanSVM.Verify.TransactionHandlerPdaTest
 import LeanSVM.Verify.HandlerMeetsPdaTest
 import LeanSVM.Verify.AskHandlerTradeTest

@@ -7,6 +7,7 @@ import LeanSVM.Compiler.CertifyDriver
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.TransactionHandlerCall
 import LeanSVM.Verify.HandlerMeetsSignedCloses
+import LeanSVM.Verify.ProgramSigns
 
 /-!
 # Withdraw from a vault: a signed call with passed accounts, then close
@@ -16,7 +17,8 @@ name of the vault's authority, an address of this program. Core needs the market
 there are differs from call to call: the instruction names up to 8 after its own, and the program hands them on to Core
 read-only without looking at them. Then the position is closed, and its rent goes to its owner.
 
-`withdrawsOnlyIfAllowed` and `allowedWithdrawsSucceed` prove the two promises.
+`withdrawsOnlyIfAllowed` and `allowedWithdrawsSucceed` prove the two promises. `onlyTheProgramSignsForTheVault` says
+who else can ask Core to pay in the vault's name.
 -/
 set_option autoImplicit false
 
@@ -120,6 +122,11 @@ def AllowedWithdrawsSucceed : Prop := ∀ d : Call, Allowed d →
   (∀ c₁, Wrote d.c c₁ d.pid [(d.position.key, (Position.set [.owed 0]).words)] →
     Accepts d.cpi coreProgram (1 :: u64ToLeBytes d.position.before.owed) (payAccounts d) c₁) →
   d.ok
+
+/-- **Nobody but this program signs for the authority of a withdrawal that succeeds**, so only it can ask Core to pay
+in the vault's name. ASSUMED: `DerivedIsTheProgramsOwn` of the seed "auth". -/
+def OnlyTheProgramSignsForTheVault : Prop := ∀ (dep : Deployment) (d : Call), dep.progId = d.pid →
+  (∀ bump, DerivedIsTheProgramsOwn dep (u32ToLeBytes authority.tag) bump) → d.ok → OnlyItSigns dep d.authority.key
 
 /-! ## The proofs -/
 
@@ -330,5 +337,11 @@ theorem allowedWithdrawsSucceed : AllowedWithdrawsSucceed := by
       rfl
     rw [accounts, owed]
     exact accepts c₁ wrote
+
+theorem onlyTheProgramSignsForTheVault : OnlyTheProgramSignsForTheVault := by
+  intro dep d same assumed ok
+  have allowed : Allowed d := (withdrawsOnlyIfAllowed d ok).1
+  obtain ⟨-, -, -, -, -, -, -, canonical⟩ := allowed
+  exact onlyItSigns_of_canonical (fun bump _ => assumed bump) (same ▸ canonical)
 
 end Examples.VaultWithdraw
