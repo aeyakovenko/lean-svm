@@ -1,6 +1,7 @@
 import LeanSVM.Compiler.FrontendDischarge
 import LeanSVM.Compiler.MeaningSdk
 import LeanSVM.Compiler.MeaningOrder
+import LeanSVM.Compiler.MeaningZero
 import LeanSVM.Verify.DslEvent
 
 /-!
@@ -2835,6 +2836,7 @@ partial def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext
     if ← closeByChosenValue g then return
     -- Before the search: where a path cannot happen only with an `if` taken apart, that spends all there is.
     if ← closeByArms g then return
+    if ← LeanSVM.Meaning.closeBySubst g then return
   let m := (← mkFreshExprSyntheticOpaqueMVar (mkConst ``False)).mvarId!
   let s ← Tactic.saveState
   try closeOrFailAs false m splits
