@@ -65,8 +65,8 @@ lake env .lake/build/bin/lean-svm build Examples.JoinConstantReplay Examples.Joi
 # A record chosen by an `if` and used after it.
 lake env .lake/build/bin/lean-svm build Examples.RecordJoinProgramReplay Examples.RecordJoinProgramReplay.entry \
   -o build/record_join.so --certify
-# More steps after a branch that reads, or calls an out-of-line helper, on each side (lean-svm#244).
-for name in offsetsEntry mayFailEntry callsEntry sameHelperEntry; do
+# A pair from `Scalar.ite`, and more steps after a branch that reads, or calls an out-of-line helper, on each side (lean-svm#244).
+for name in offsetsEntry mayFailEntry callsEntry sameHelperEntry pairEntry; do
   lake env .lake/build/bin/lean-svm build Examples.CertifyBranchShapes "Examples.CertifyBranchShapes.$name" \
     -o "build/$name.so" --certify
 done
