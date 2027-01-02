@@ -1,9 +1,10 @@
 /-
   LeanSVM.Compiler.LowerExtract
-  Reify monomorphic LCNF (`monoExt`, then `baseExt`) as a checked `MonoProgram`.
+  Reify monomorphic LCNF (`monoExt`, then `baseExt`) as a checked `MonoProgram`, join point parameters in the order of
+  first use.
 -/
 import Lean
-import LeanSVM.Compiler.LowerSemantics
+import LeanSVM.Compiler.LowerJoinOrder
 import LeanSVM.Verify.Hygiene
 namespace LeanSVM.Compiler.LowerExtract
 open Lean Lean.Compiler.LCNF LeanSVM.Compiler.LowerSource
@@ -513,7 +514,7 @@ def extractClosure (env : Environment) (entry : Name) (budget : Nat := closureBu
 /-- Production extraction stops at modeled primitives, retains ordinary helpers, and erases
     the verified entry state parameter without renumbering its source variables.
     Rodata construction is currently unsupported, so this fragment has no source tables. -/
-def extractForLower (env : Environment) (entry : Name) :
+def extractWritten (env : Environment) (entry : Name) :
     Except String (MonoProgram × LowerSemantics.MonoRodata) :=
   if modeledPrimitive entry then .error "primitive entry"
   else match closure env modeledPrimitive (closureBudget env) [entry] [] [] with
@@ -521,30 +522,57 @@ def extractForLower (env : Environment) (entry : Name) :
   | .ok names =>
     match materializeForLower env entry names with
     | .error msg => .error msg
-    | .ok ds =>
-      if checkMonoProgram ⟨entry, ds⟩ then .ok (⟨entry, ds⟩, [])
-      else .error "production source check failed"
+    | .ok ds => .ok (⟨entry, ds⟩, [])
 
-/-- The bound names the rewritten declarations and excludes modeled primitive implementations. -/
+/-- `extractWritten` with join point parameters in the order of first use, as `Lower` orders them (`lean-svm#228`). -/
+def extractForLower (env : Environment) (entry : Name) :
+    Except String (MonoProgram × LowerSemantics.MonoRodata) :=
+  match extractWritten env entry with
+  | .error msg => .error msg
+  | .ok (written, ro) =>
+    let m := LowerJoinOrder.orderProgram written
+    if checkMonoProgram m then .ok (m, ro)
+    else .error "production source check failed"
+
+/-- The source is `extractWritten`, up to the order of join point parameters. Each declaration of the
+    latter is bound to its LCNF, and none of them is the implementation of a modeled primitive. -/
 theorem extractForLower_bound (env : Environment) (entry : Name)
     (m : MonoProgram) (ro : LowerSemantics.MonoRodata)
     (h : extractForLower env entry = .ok (m, ro)) :
     m.entry = entry ∧ checkMonoProgram m = true ∧ ro = [] ∧
-      ∀ d ∈ m.decls, ForLowerDeclBound env entry d := by
+      ∃ written, extractWritten env entry = .ok (written, ro) ∧ m = LowerJoinOrder.orderProgram written ∧
+        ∀ d ∈ written.decls, ForLowerDeclBound env entry d := by
   unfold extractForLower at h
   split at h
   · cases h
-  · split at h
+  · rename_i written ro' hw
+    dsimp only at h
+    split at h
+    · rename_i hcheck
+      cases h
+      have hw' := hw
+      unfold extractWritten at hw
+      split at hw
+      · cases hw
+      · split at hw
+        · cases hw
+        · rename_i names _
+          split at hw
+          · cases hw
+          · rename_i ds hm
+            cases hw
+            exact ⟨rfl, hcheck, rfl, _, hw', rfl, materializeForLower_bound env entry names ds hm⟩
     · cases h
-    · rename_i names hc
-      split at h
-      · cases h
-      · rename_i ds hm
-        split at h
-        · rename_i hcheck
-          cases h
-          exact ⟨rfl, hcheck, rfl, materializeForLower_bound env entry names ds hm⟩
-        · cases h
+
+/-- What holds of the runs of the source holds of the program as `extractWritten` read it: both halt on the same
+    inputs with the same output, and host calls are refused on the same inputs. -/
+theorem extractForLower_same {env : Environment} {entry : Name} {m : MonoProgram} {ro : LowerSemantics.MonoRodata}
+    (h : extractForLower env entry = .ok (m, ro)) :
+    ∃ written, extractWritten env entry = .ok (written, ro) ∧
+      (∀ x y, LowerSemantics.MonoHalts m ro x y ↔ LowerSemantics.MonoHalts written ro x y) ∧
+      ∀ x, LowerSemantics.SourceRefuses m ro x ↔ LowerSemantics.SourceRefuses written ro x := by
+  obtain ⟨_, _, _, written, hw, rfl, _⟩ := extractForLower_bound env entry m ro h
+  exact ⟨written, hw, LowerJoinOrder.orderProgram_halts written ro, LowerJoinOrder.orderProgram_refuses written ro⟩
 
 /-- Allocation uses the existing stack primitive semantics and retains its original binding. -/
 theorem witness_stack_alloc_binding (dst : MonoVar) (size state : MonoAtom) (body : MonoCode) :
