@@ -124,6 +124,7 @@ theorem guarded_sound_instantiated {x : Input} {c : IRCursor}
     (hPtr : x.ptr = ACC_MEM_LO)
     (hRo : x.rodataBase = 0x100000000)
     (hSp : x.initStackSp = 0x200001000)
+    (hZero : loadBytes x.initMem stackCell .b8 = 0)
     (hReach : IRReachWithCalls guardedProg (initCursor guardedProg x guardedProg.entry.blocks[0]!) c)
     {s : Stmt} {rest : List Stmt} (hStmts : c.stmts = s :: rest) :
     StmtAccessInBounds (sampleLayout1.liveRegions c.st.mem) c.st s := by
@@ -140,7 +141,8 @@ theorem guarded_sound_instantiated {x : Input} {c : IRCursor}
         decide
       hStackHi := by
         rw [hSp]
-        decide }
+        decide
+      hStackZero := hZero }
   exact (checkDataLenBounds_sound_no_cpi guarded_cert_checks hValid (by decide) (by rfl)
     hReach).2 s rest hStmts
 
@@ -163,7 +165,7 @@ theorem entry1_block0_bounds {prog : Program} {cert : DataLenBoundsCert} {b0 : B
         checkBlock cert.minSlots prog.helpers.toList cert.helpers prog.entry.blocks.toList
           cert.entry blk = true := by
   simp only [checkDataLenBounds, Bool.and_eq_true] at hOk
-  rcases hOk with ⟨⟨hAbi, hFunc⟩, _⟩
+  rcases hOk with ⟨⟨⟨_, hAbi⟩, hFunc⟩, _⟩
   simp only [checkEntryAbi, hParams, Bool.and_eq_true, beq_iff_eq, List.isEmpty_iff] at hAbi
   rcases hAbi with ⟨⟨⟨hPml, hPre⟩, hPkSz⟩, hAbi0⟩
   have hSz1 : (#[0] : Array VReg).size = 1 := rfl
@@ -658,7 +660,8 @@ theorem helperCall_reaches_helper_load {x : Input}
     (hIx : sampleLayout1.IxHeadersIntact x.initMem)
     (hPtr : x.ptr = ACC_MEM_LO)
     (hRo : x.rodataBase = 0x100000000)
-    (hSp : x.initStackSp = 0x200001000) :
+    (hSp : x.initStackSp = 0x200001000)
+    (hZero : loadBytes x.initMem stackCell .b8 = 0) :
     ∃ cH : IRCursor,
       cH.func = readSlot0Helper ∧
       cH.stmts = [.load .b8 1 0 64] ∧
@@ -732,7 +735,8 @@ theorem helperCall_reaches_helper_load {x : Input}
         decide
       hStackHi := by
         rw [hSp]
-        decide }
+        decide
+      hStackZero := hZero }
   have hSafe := (checkDataLenBounds_sound_no_cpi helperCall_cert_checks hValid (by decide)
     (by rfl) hReachH).2 (.load .b8 1 0 64) [] rfl
   exact ⟨_, rfl, rfl, hReachH, hSafe⟩

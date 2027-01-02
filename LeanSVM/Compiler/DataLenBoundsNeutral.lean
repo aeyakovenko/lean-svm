@@ -145,8 +145,12 @@ theorem stmts_eq_core (numSlots curRank : Nat) (helpers : List Func)
                   · cases h
                 · cases h
               · split at h
-                · cases h
-                  exact walk_setOpt dst env.scrubDataLen rfl
+                · split at h
+                  · split at h
+                    · cases h
+                      exact walk_setOpt dst env.scrubDataLen rfl
+                    · cases h
+                  · cases h
                 · cases h
       · cases hN
     simp only [checkAndStepStmts, coreStmts, hStep.1]

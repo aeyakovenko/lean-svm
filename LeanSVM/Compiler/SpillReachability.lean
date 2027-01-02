@@ -10,7 +10,7 @@ namespace LeanSVM.Compiler.SpillReachability
 open LeanSVM LeanSVM.SBPF LeanSVM.Verify LeanSVM.Compiler Proofs LowerObservation LowerProofs
 open ProgramRefinement ProgramMachine ProgramBlockRefinement ProgramCallRefinement
 open ProgramEndToEnd CertifiedAdmissibility
-open SpillSafeProofs SpillTransfer RuntimeFrameSafety
+open SpillSafeProofs SpillTransfer RuntimeFrameSafety CellAway
 /-! ### 1. Whole-Program Spill Certificate & Computable Checker -/
 structure SpillFuncCert where
   blocks : List (BlockId × SpillEnv)

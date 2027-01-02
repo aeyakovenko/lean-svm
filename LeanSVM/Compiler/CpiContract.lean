@@ -799,7 +799,7 @@ theorem lengths_fit {env : SvmMeta} {a : Args} {m p : Memory}
     · exact le
   have insideI := cpiActiveInfos_mem active
   have atI := decoded_at m _ _ i insideI
-  obtain ⟨ti, smallI, recordI⟩ := SpillReachability.decodeCpiInfos_infoPtr m a.2.2.1.toNat a.2.1 i insideI
+  obtain ⟨ti, smallI, recordI⟩ := CellAway.decodeCpiInfos_infoPtr m a.2.2.1.toNat a.2.1 i insideI
   have array : a.2.1.toNat + 56 * a.2.2.1.toNat ≤ ACC_MEM_LO.toNat := below.resolve_left (by omega)
   have entry : ∀ t < a.2.2.1.toNat, ∀ j < 8, (a.2.1 + UInt64.ofNat (56 * t) + 16 + UInt64.ofNat j).toNat =
       a.2.1.toNat + 56 * t + 16 + j := by
@@ -839,7 +839,7 @@ theorem lengths_fit {env : SvmMeta} {a : Args} {m p : Memory}
   have write : cpiMetaAllowsWrite m (invocation m env a) k = true := by simpa using write
   have facts := written k hk write ck slotK
   cases built
-  obtain ⟨tk, smallK, recordK⟩ := SpillReachability.decodeCpiInfos_infoPtr m a.2.2.1.toNat a.2.1 k insideK
+  obtain ⟨tk, smallK, recordK⟩ := CellAway.decodeCpiInfos_infoPtr m a.2.2.1.toNat a.2.1 k insideK
   have maxLen : (if (cpiModeOf (SvmState.ofMemMeta m env) (invocation m env a) == .committed ||
         memEq32 m k.ownerPtr (invocation m env a).progKeyPtr) = true then
       cpiWritebackDataLen k.dataLen (memReadU64 p (k.infoPtr + 16)) else 0).toNat ≤

@@ -142,7 +142,8 @@ def PtrKindHolds (layout : DataLenLayout) (mem : UInt64 → UInt8) (v : UInt64) 
   | .progId => v.toNat = layout.ixBase.toNat + layout.ixLen
   | .numAccs => v = UInt64.ofNat layout.slots.length
   | .stackPtr =>
-    32768 ≤ v.toNat ∧ v.toNat + 33792 ≤ ACC_MEM_LO.toNat
+    32768 ≤ v.toNat ∧ v.toNat + 33792 ≤ stackCell.toNat
+  | .bufPtr room => v.toNat + room ≤ stackCell.toNat
   | .rodataPtr =>
     v.toNat + maxTrackedRodataOff.toNat + 1024 ≤ ACC_MEM_LO.toNat
   | .constVal c => v = c
@@ -178,7 +179,7 @@ theorem ptrKindHolds_of_headersAgree {layout : DataLenLayout} {m1 m2 : UInt64 �
     rcases h with ⟨s, hs, hv⟩
     exact ⟨s, hs, by rw [(hAg.1 s (List.mem_of_getElem? hs)).1, hv]⟩
   | inputPtr | slotBase _ | slotData _ _ | slotStrideUnaligned _ | slotStride _
-  | ixData _ | ixLen | progId | numAccs | stackPtr | rodataPtr | constVal _ | unknown => exact h
+  | ixData _ | ixLen | progId | numAccs | stackPtr | bufPtr _ | rodataPtr | constVal _ | unknown => exact h
 
 /-- Concrete `IRState` models abstract `DataLenEnv` under `layout`. -/
 structure DataLenEnvHolds (layout : DataLenLayout) (env : DataLenEnv) (st : IRState) : Prop where

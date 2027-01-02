@@ -761,7 +761,8 @@ theorem cpiAfterGood_reaches_post_load :
       hInputPtr := rfl
       hRodata := rfl
       hStackLo := by decide
-      hStackHi := by decide }
+      hStackHi := by decide
+      hStackZero := by decide }
   have hSafe := (checkDataLenBounds_sound cpiAfterGood_cert_checks hValid cpi_resize_host_bounded
     (by rfl) hReach).2 (.load .b8 7 6 64) [.constImm 8 0] rfl
   exact ⟨cPost, rfl, hPostLen, hReach, hSafe⟩

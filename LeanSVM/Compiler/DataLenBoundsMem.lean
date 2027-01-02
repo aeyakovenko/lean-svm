@@ -121,6 +121,9 @@ theorem access_in_bounds_of_header {layout : DataLenLayout} {mem : UInt64 → UI
     · left
       omega
 
+/-- The count of `stackAlloc` lies below the input. -/
+theorem stackCell_toNat : stackCell.toNat = 0x20003FFF8 := by decide
+
 theorem access_in_bounds_below_acc {layout : DataLenLayout} {mem : UInt64 → UInt8}
     {addr : Ptr} {w : Nat}
     (hBelow : addr.toNat + w ≤ ACC_MEM_LO.toNat) :
@@ -214,6 +217,7 @@ theorem checkMemAccess_sound_width {layout : DataLenLayout} {env : DataLenEnv} {
   have hoGe : -32768 ≤ off.toInt := Int16.le_toInt off
   have hoLe : off.toInt < 32768 := Int16.toInt_lt off
   have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
+  have hCell := stackCell_toNat
   have hM : maxTrackedDataOff.toNat = 10485760 := rfl
   cases hk : env.getReg base with
   | inputPtr =>
@@ -308,6 +312,12 @@ theorem checkMemAccess_sound_width {layout : DataLenLayout} {env : DataLenEnv} {
     rcases hBase with ⟨hLo, hHi⟩
     have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
     exact access_in_bounds_below_acc (by omega)
+  | bufPtr room =>
+    rw [hk] at hBase hChk
+    simp only [PtrKindHolds] at hBase
+    simp only [checkMemAccess, decide_eq_true_eq] at hChk
+    have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
+    exact access_in_bounds_below_acc (by omega)
   | rodataPtr =>
     rw [hk] at hBase hChk
     simp only [PtrKindHolds] at hBase
@@ -330,7 +340,7 @@ theorem checkMemAccess_sound {layout : DataLenLayout} {env : DataLenEnv} {st : I
 
 /-! ### 3. Store Header-Preservation Lemmas -/
 
-private theorem loadBytes_b8_storeBytes_disjoint (mem : UInt64 → UInt8) (wAddr rAddr : UInt64)
+theorem loadBytes_b8_storeBytes_disjoint (mem : UInt64 → UInt8) (wAddr rAddr : UInt64)
     (sz : MemSize) (val : UInt64)
     (hNWw : wAddr.toNat + rodataStride sz < 2 ^ 64) (hNWr : rAddr.toNat + 8 < 2 ^ 64)
     (hDisj : wAddr.toNat + rodataStride sz ≤ rAddr.toNat ∨ rAddr.toNat + 8 ≤ wAddr.toNat) :
@@ -435,12 +445,17 @@ private theorem slot_write_headers_agree {layout : DataLenLayout} {mem : UInt64 
     (hRange : (s.basePtr.toNat + 1 ≤ wAddr.toNat ∧ wAddr.toNat + rodataStride sz ≤ s.basePtr.toNat + 80) ∨
       (s.basePtr.toNat + 88 ≤ wAddr.toNat ∧
         wAddr.toNat + rodataStride sz ≤ s.basePtr.toNat + 88 + s.curDataLen mem)) :
-    layout.HeadersAgree mem (storeBytes mem wAddr sz val) := by
+    layout.HeadersAgree mem (storeBytes mem wAddr sz val) ∧
+      loadBytes (storeBytes mem wAddr sz val) stackCell .b8 = loadBytes mem stackCell .b8 := by
   have hNW := s.hNoWrap
   have hLeRes := hLive s (List.mem_of_getElem? hSlot)
   have hMemS := List.mem_of_getElem? hSlot
   have hAbove := layout.hInputDisj s hMemS
   have hBelow := layout.hIxDisj s hMemS
+  have hCell := stackCell_toNat
+  have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
+  have hGe := s.hGeLo
+  refine ⟨?_, loadBytes_b8_storeBytes_disjoint _ _ _ _ _ (by omega) (by omega) (Or.inr (by omega))⟩
   refine slot_headers_agree_of_disj (by rcases hRange with ⟨_, _⟩ | ⟨_, _⟩
                                         all_goals omega)
     (Or.inr (by rcases hRange with ⟨_, _⟩ | ⟨_, _⟩
@@ -471,19 +486,37 @@ private theorem slotBase_write_headers {layout : DataLenLayout} {env : DataLenEn
     (hs : layout.slots[slot]? = some s) (hMin : env.getMinLen slot ≤ s.curDataLen mem)
     (hAddr : (addr.toNat : Int) = (s.basePtr.toNat : Int) + disp)
     (hChk : checkSlotBaseAccess env true slot disp (rodataStride sz) = true) :
-    layout.HeadersAgree mem (storeBytes mem addr sz val) := by
+    layout.HeadersAgree mem (storeBytes mem addr sz val) ∧
+      loadBytes (storeBytes mem addr sz val) stackCell .b8 = loadBytes mem stackCell .b8 := by
   simp only [checkSlotBaseAccess, ↓reduceIte, Bool.or_eq_true, decide_eq_true_eq] at hChk
   exact slot_write_headers_agree hLive hs
     (by rcases hChk with ⟨h1, h2⟩ | ⟨h1, h2⟩
         · exact Or.inl ⟨by omega, by omega⟩
         · exact Or.inr ⟨by omega, by omega⟩)
 
+/-- A store below the count of `stackAlloc` changes neither it nor a header. -/
+theorem below_cell_preserves_headers {layout : DataLenLayout} {mem : UInt64 → UInt8} {addr : Ptr}
+    {sz : MemSize} {val : UInt64} (hBelow : addr.toNat + rodataStride sz ≤ stackCell.toNat) :
+    layout.HeadersAgree mem (storeBytes mem addr sz val) ∧
+      loadBytes (storeBytes mem addr sz val) stackCell .b8 = loadBytes mem stackCell .b8 := by
+  have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
+  have hCell := stackCell_toNat
+  have hInLo := layout.hInputGe
+  have hIxGe := layout.hIxGe
+  refine ⟨slot_headers_agree_of_disj (by omega) (Or.inl (by omega)) (Or.inl (by omega)) fun s' _ => ?_,
+    loadBytes_b8_storeBytes_disjoint _ _ _ _ _ (by omega) (by omega) (Or.inl hBelow)⟩
+  have hGe := s'.hGeLo
+  exact ⟨Or.inl (by omega), Or.inl (by omega)⟩
+
+/-- An accepted store changes neither a header nor the count of `stackAlloc`. -/
 theorem checkWrite_preserves_headers {layout : DataLenLayout} {env : DataLenEnv} {st : IRState}
     {base : VReg} {off : Int16} {sz : MemSize} {val : UInt64}
     (hEnv : DataLenEnvHolds layout env st)
     (hChk : checkMemAccess env true (env.getReg base) off.toInt (rodataStride sz) = true)
     (hIn : env.getReg base = .inputPtr → 0 < layout.slots.length) :
-    layout.HeadersAgree st.mem (storeBytes st.mem (st.vregs base + signExt16 off) sz val) := by
+    layout.HeadersAgree st.mem (storeBytes st.mem (st.vregs base + signExt16 off) sz val) ∧
+      loadBytes (storeBytes st.mem (st.vregs base + signExt16 off) sz val) stackCell .b8 =
+        loadBytes st.mem stackCell .b8 := by
   have hBase := hEnv.hRegs base
   have hw8 := rodataStride_le_8 sz
   have hoGe : -32768 ≤ off.toInt := Int16.le_toInt off
@@ -545,14 +578,16 @@ theorem checkWrite_preserves_headers {layout : DataLenLayout} {env : DataLenEnv}
   | stackPtr =>
     rw [hk] at hBase
     rcases hBase with ⟨hLo, hHi⟩
-    have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
+    have hCell := stackCell_toNat
     have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
-    have hInLo := layout.hInputGe
-    have hIxGe := layout.hIxGe
-    refine slot_headers_agree_of_disj (by omega) (Or.inl (by omega)) (Or.inl (by omega))
-      fun s' _ => ?_
-    have hGe := s'.hGeLo
-    exact ⟨Or.inl (by omega), Or.inl (by omega)⟩
+    exact below_cell_preserves_headers (by omega)
+  | bufPtr room =>
+    rw [hk] at hBase hChk
+    simp only [PtrKindHolds] at hBase
+    simp only [checkMemAccess, decide_eq_true_eq] at hChk
+    have hCell := stackCell_toNat
+    have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
+    exact below_cell_preserves_headers (by omega)
   | ixLen | numAccs | progId | ixData _ | rodataPtr | slotDataLen _ | slotStrideUnaligned _ | slotStride _
   | constVal _ | cmpLen _ _ _ | unknown =>
     rw [hk] at hChk
