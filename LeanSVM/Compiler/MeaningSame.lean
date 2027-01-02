@@ -5814,10 +5814,36 @@ def apartAll {α : Type} [Inhabited α] (threads : Nat) (work : Array (Array MVa
 def proveAll (prove : Name → MVarId → SameM Unit) (threads : Nat) (drain : Bool) (work : Array Work) : SameM Unit := do
   discard <| apartAll threads (work.map fun w => (#[w.2.1], proveOne prove drain w))
 
+/-- Has the kernel check each declaration of `added` against the environment that is given with it, the one from just
+before it was added, on `threads` threads. Fails with the first refusal in the order of the array. -/
+def checkDecls (threads : Nat) (added : Array (Environment × Declaration)) : CoreM Unit := do
+  let opts ← getOptions
+  let cancel := (← readThe Core.Context).cancelTk?
+  let next ← IO.mkRef 0
+  let results ← IO.mkRef (Array.replicate added.size (none : Option (Except Kernel.Exception Unit)))
+  let worker : IO Unit := do
+    for _ in [0:added.size] do
+      let i ← next.modifyGet fun i => (i, i + 1)
+      let some (env, decl) := added[i]? | break
+      let r ← IO.lazyPure fun _ => (env.addDeclCore (Core.getMaxHeartbeats opts).toUSize
+        (maxRecDepth.get opts).toUSize decl cancel).map fun _ => ()
+      results.modify (·.set! i (some r))
+  let tasks ← (Array.range (min (max 1 threads) added.size)).mapM fun _ =>
+    IO.asTask worker Task.Priority.dedicated
+  for task in tasks do
+    IO.ofExcept (← IO.wait task)
+  for (_, decl) in added, result in ← results.get do
+    match result with
+    | some (.ok _) => pure ()
+    | some (.error e) => throwError "svm_same: the kernel refused {decl.getNames}: {e.toMessageData opts}"
+    | none => throwError "svm_same: {decl.getNames} was not checked"
+
 /-- Makes a theorem of each of `lemmas`, pairs of the goal that gets the theorem and its proof, as `mkAuxTheorem` does.
 A proof uses only theorems of lemmas that stand before it here. A lemma is a level above the highest of those that it
-uses. The levels are done in turn: the closures of one level are made on `threads` threads, and then its theorems are
-added one by one in the order of the list. So the theorems are the same for every number of threads. -/
+uses. The levels are done in turn: the closures of one level are made on `threads` threads, then its theorems are
+added one by one in the order of the list, without Lean's check, and then `checkDecls` has the kernel check each of
+them against the environment from just before it. So the theorems are the same for every number of threads. Where
+anything fails, the environment is as before the call, so that no theorem stays that was not checked. -/
 def closeLemmas (threads : Nat) (premise : Option (FVarId × Expr)) (lemmas : Array (MVarId × MVarId)) : MetaM Unit := do
   let mut place : Std.HashMap MVarId Nat := {}
   let mut levels : Array (Array (MVarId × MVarId)) := #[]
@@ -5828,40 +5854,52 @@ def closeLemmas (threads : Nat) (premise : Option (FVarId × Expr)) (lemmas : Ar
     if level == levels.size then levels := levels.push #[]
     levels := levels.modify level (·.push (used, proved))
   let cancel := (← readThe Core.Context).cancelTk?
-  for level in levels do
-    for k in [0:(level.size + batchSize - 1) / batchSize] do
-      let batch := level.extract (k * batchSize) ((k + 1) * batchSize)
-      let metaContext ← readThe Meta.Context
-      let metaState ← getThe Meta.State
-      let actions ← batch.mapM fun (used, proved) => do
-        let close : MetaM Closure.MkValueTypeClosureResult := used.withContext do
-          let mut lctx ← getLCtx
-          if let some (h, type) := premise then lctx := lctx.mkLocalDecl h `h type
-          withLCtx lctx (← getLocalInstances) do
-            let proof ← instantiateMVars (mkMVar proved)
-            Closure.mkValueTypeClosure (← used.getType) proof false
-        Core.wrapAsync (fun (_ : Unit) => withCurrHeartbeats <| close.run' metaContext metaState) cancel
-      let next ← IO.mkRef 0
-      let results ← IO.mkRef (Array.replicate batch.size (none : Option (Except Exception _)))
-      let worker : BaseIO Unit := do
-        for _ in [0:batch.size] do
-          let i ← next.modifyGet fun i => (i, i + 1)
-          let some act := actions[i]? | break
-          let r ← (act ()).toBaseIO
-          results.modify (·.set! i (some r))
-      let tasks ← (Array.range (min (max 1 threads) batch.size)).mapM fun _ =>
-        BaseIO.asTask worker Task.Priority.dedicated
-      for task in tasks do
-        IO.wait task
-      for (used, _) in batch, result in ← results.get do
-        let r ← match result with
-          | some (.ok r) => pure r
-          | some (.error e) => throw e
-          | none => throwError "svm_same: no closure was made for a lemma"
-        if r.exprArgs.any fun a => a.isMVar && place.contains a.mvarId! then
-          throwError "svm_same: a lemma is closed before the theorem of one that it uses is made"
-        let name ← withCurrHeartbeats <| used.withContext <| mkAuxLemma r.levelParams.toList r.type r.value
-        used.assign (mkAppN (mkConst name r.levelArgs.toList) r.exprArgs)
+  let start ← getEnv
+  tryCatchRuntimeEx (do
+    for level in levels do
+      for k in [0:(level.size + batchSize - 1) / batchSize] do
+        let batch := level.extract (k * batchSize) ((k + 1) * batchSize)
+        let metaContext ← readThe Meta.Context
+        let metaState ← getThe Meta.State
+        let actions ← batch.mapM fun (used, proved) => do
+          let close : MetaM Closure.MkValueTypeClosureResult := used.withContext do
+            let mut lctx ← getLCtx
+            if let some (h, type) := premise then lctx := lctx.mkLocalDecl h `h type
+            withLCtx lctx (← getLocalInstances) do
+              let proof ← instantiateMVars (mkMVar proved)
+              Closure.mkValueTypeClosure (← used.getType) proof false
+          Core.wrapAsync (fun (_ : Unit) => withCurrHeartbeats <| close.run' metaContext metaState) cancel
+        let next ← IO.mkRef 0
+        let results ← IO.mkRef (Array.replicate batch.size (none : Option (Except Exception _)))
+        let worker : BaseIO Unit := do
+          for _ in [0:batch.size] do
+            let i ← next.modifyGet fun i => (i, i + 1)
+            let some act := actions[i]? | break
+            let r ← (act ()).toBaseIO
+            results.modify (·.set! i (some r))
+        let tasks ← (Array.range (min (max 1 threads) batch.size)).mapM fun _ =>
+          BaseIO.asTask worker Task.Priority.dedicated
+        for task in tasks do
+          IO.wait task
+        let mut added : Array (Environment × Declaration) := #[]
+        for (used, _) in batch, result in ← results.get do
+          let r ← match result with
+            | some (.ok r) => pure r
+            | some (.error e) => throw e
+            | none => throwError "svm_same: no closure was made for a lemma"
+          if r.exprArgs.any fun a => a.isMVar && place.contains a.mvarId! then
+            throwError "svm_same: a lemma is closed before the theorem of one that it uses is made"
+          let before ← getEnv
+          let name ← withCurrHeartbeats <| used.withContext <| withOptions (debug.skipKernelTC.set · true) <|
+            mkAuxLemma r.levelParams.toList r.type r.value
+          -- A lemma with the type of an earlier one gets its theorem, which is checked already.
+          unless before.contains name do
+            let some (.thmInfo theorem_) := (← getEnv).find? name | throwError "svm_same: {name} is no theorem"
+            added := added.push (before, .thmDecl theorem_)
+          used.assign (mkAppN (mkConst name r.levelArgs.toList) r.exprArgs)
+        checkDecls threads added) fun e => do
+    setEnv start
+    throw e
 
 /-- Without those jumps that what has been learned by now refutes: a statement of a batch does not know what its
 neighbours have found. -/

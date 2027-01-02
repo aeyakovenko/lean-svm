@@ -22,6 +22,7 @@ import LeanSVM.Verify.DslStoresTest
 import LeanSVM.Verify.MeaningArithTest
 import LeanSVM.Verify.MeaningHelperTest
 import LeanSVM.Verify.MeaningJoinTest
+import LeanSVM.Verify.MeaningKernelTest
 import LeanSVM.Verify.MeaningLoopTest
 import LeanSVM.Verify.MeaningMemTest
 import LeanSVM.Verify.MeaningRefusalTest
