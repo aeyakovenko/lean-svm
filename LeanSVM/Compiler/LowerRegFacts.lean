@@ -848,6 +848,72 @@ private theorem bindFactsTable_eq (original fs : List RegFact) (bs : List (VReg 
   | none => rfl
   | some r => simp only [h2 r]
 
+/-! Most edges bind no parameter, and the others read few of the registers that facts are about. -/
+
+/-- The facts about registers in `sources`. -/
+private def readFacts (sources : Std.HashSet VReg) (fs : List RegFact) : List RegFact :=
+  fs.filter fun f => match f.reg? with
+    | some r => sources.contains r
+    | none => false
+
+private def sourceSet (bs : List (VReg × VReg)) : Std.HashSet VReg :=
+  bs.foldl (fun s b => s.insert b.2) ∅
+
+private def bindFactsRead (original fs : List RegFact) : List (VReg × VReg) → List RegFact
+  | [] => fs
+  | b :: bs => bindFactsTable (readFacts (sourceSet (b :: bs)) original) fs (b :: bs)
+
+private theorem sourceSet_contains (bs : List (VReg × VReg)) (b : VReg × VReg) (h : b ∈ bs) :
+    (sourceSet bs).contains b.2 = true := by
+  have go : ∀ (l : List (VReg × VReg)) (s : Std.HashSet VReg), s.contains b.2 = true ∨ b ∈ l →
+      (l.foldl (fun s b => s.insert b.2) s).contains b.2 = true := by
+    intro l
+    induction l with
+    | nil => intro s h; simpa using h
+    | cons c l ih =>
+      intro s h
+      apply ih
+      rcases h with h | h
+      · exact Or.inl (by simp [Std.HashSet.contains_insert, h])
+      · rcases List.mem_cons.mp h with rfl | h
+        · exact Or.inl (by simp)
+        · exact Or.inr h
+  exact go bs ∅ (Or.inr h)
+
+private theorem copyFacts_readFacts (sources : Std.HashSet VReg) (original : List RegFact) (d s : VReg)
+    (h : sources.contains s = true) : copyFacts (readFacts sources original) d s = copyFacts original d s := by
+  unfold copyFacts readFacts
+  rw [List.filter_filter]
+  congr 1
+  apply List.filter_congr
+  intro f _
+  cases hf : f.reg? with
+  | none => simp
+  | some r =>
+    by_cases hr : r = s
+    · subst hr; simp [h]
+    · simp [hr]
+
+private theorem bindFacts_congr (a b fs : List RegFact) (bs : List (VReg × VReg))
+    (h : ∀ p ∈ bs, copyFacts a p.1 p.2 = copyFacts b p.1 p.2) : bindFacts a fs bs = bindFacts b fs bs := by
+  induction bs generalizing fs with
+  | nil => rfl
+  | cons p bs ih =>
+    obtain ⟨d, s⟩ := p
+    simp only [bindFacts]
+    rw [h (d, s) (List.mem_cons_self ..)]
+    exact ih _ fun q hq => h q (List.mem_cons_of_mem _ hq)
+
+@[csimp] private theorem bindFactsTable_eq_read : @bindFactsTable = @bindFactsRead := by
+  funext original fs bs
+  rw [bindFactsTable_eq]
+  cases bs with
+  | nil => rfl
+  | cons b bs =>
+    rw [bindFactsRead, bindFactsTable_eq]
+    exact bindFacts_congr _ _ _ _ fun p hp =>
+      (copyFacts_readFacts _ _ _ _ (sourceSet_contains _ p hp)).symm
+
 def paramFacts (fs : List RegFact) (ps args : Array VReg) : List RegFact :=
   let base := fs.filter (!·.isBlockLocal)
   bindFactsTable base base (ps.toList.zip args.toList)
