@@ -210,4 +210,86 @@ def orderWrong? (new : Option FVarId := none) : MetaM (Option Expr) := do
   if words.any (·.isEmpty) then return none
   (← orderHere).wrong? words
 
+/-- `proof : fact` with `eq : part = to'` put in for `part`. -/
+def putIn (fact proof part to' eq : Expr) : MetaM (Expr × Expr) := do
+  -- By the terms as they are written: `kabstract` compares up to unfolding, which in a deep fact does not end in time.
+  let body := fact.replace fun e => if e == part then some (.bvar 0) else none
+  let motive := mkLambda `y .default (← inferType part) body
+  return (body.instantiate1 to', ← mkEqMP (← mkCongrArg motive eq) proof)
+
+/-- `proof : fact` without its sums with 0. -/
+def dropZeroSums (fact proof : Expr) : MetaM (Expr × Expr) := do
+  let mut fact := fact
+  let mut proof := proof
+  for _ in [0:8] do
+    let some s := fact.find? fun e => e.isAppOfArity ``HAdd.hAdd 6 && (e.getArg! 0).isConstOf ``UInt64 &&
+        ((e.getArg! 4).nat? == some 0 || (e.getArg! 5).nat? == some 0) && !e.hasLooseBVars | break
+    let (kept, eq) ← if (s.getArg! 5).nat? == some 0 then
+        pure (s.getArg! 4, mkApp (mkConst ``UInt64.add_zero) (s.getArg! 4))
+      else pure (s.getArg! 5, mkApp (mkConst ``UInt64.zero_add) (s.getArg! 5))
+    (fact, proof) ← putIn fact proof s kept eq
+  return (fact, proof)
+
+/-- A proof of `False` from one fact by at most `splits` of the conditions that are in it: with the condition decided,
+its `if` is an arm, a sum with 0 is the other word, and what is left may be against the order that is known. -/
+partial def wrongByArms? (order : Order) (fact proof : Expr) (splits : Nat) : MetaM (Option Expr) := do
+  let (fact, proof) ← dropZeroSums fact proof
+  let (with', words) := order.read fact proof
+  unless words.isEmpty do
+    if let some wrong ← with'.wrong? (some words) then return some wrong
+  if splits == 0 then return none
+  let some i := fact.find? fun e => e.isAppOfArity ``ite 5 && !e.hasLooseBVars | return none
+  let c := i.getArg! 1
+  let inst := i.getArg! 2
+  let branch (positive : Bool) : MetaM (Option Expr) :=
+    withLocalDeclD `hc (if positive then c else mkNot c) fun h => do
+      let arm := i.getArg! (if positive then 3 else 4)
+      let eq ← mkAppOptM (if positive then ``ite_eq_left else ``ite_eq_right)
+        #[some c, some inst, some h, some (i.getArg! 0), some (i.getArg! 3), some (i.getArg! 4)]
+      let (fact, proof) ← putIn fact proof i arm eq
+      -- The condition itself can be what is against the rest.
+      let (here, these) := order.read (if positive then c else mkNot c) h
+      let found ← match ← (if these.isEmpty then pure none else here.wrong? (some these)) with
+        | some wrong => pure (some wrong)
+        | none => wrongByArms? here fact proof (splits - 1)
+      found.mapM (mkLambdaFVars #[h] ·)
+  let some yes ← branch true | return none
+  let some no ← branch false | return none
+  return some (← mkAppOptM ``Decidable.byCases #[c, mkConst ``False, inst, yes, no])
+
+/-- How many of the last comparisons `armsWrong?` tries: the one that a path fails on is among the newest, and each try
+reads all that is known. -/
+def armsTried : Nat := 8
+
+/-- A proof of `False` where one fact cannot be once a word in it that an `if` has chosen is written as that `if`: two
+of its conditions are decided, each way, and no more is done. -/
+def armsWrong? : MetaM (Option Expr) := do
+  -- The words that an `if` has chosen, with the `if` and the proof that the word is it.
+  let mut chosen : Std.HashMap FVarId (Expr × Expr) := {}
+  let mut facts : Array (Expr × Expr) := #[]
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let t ← instantiateMVars d.type
+    if t.isAppOfArity ``Eq 3 then
+      let l := t.getArg! 1
+      let r := t.getArg! 2
+      if l.isAppOfArity ``ite 5 && r.isFVar then
+        chosen := chosen.insert r.fvarId! (l, ← mkEqSymm d.toExpr); continue
+      if r.isAppOfArity ``ite 5 && l.isFVar then
+        chosen := chosen.insert l.fvarId! (r, d.toExpr); continue
+    if t.not?.isSome || t.isAppOf ``LE.le || t.isAppOf ``LT.lt || t.isAppOf ``Eq then
+      facts := facts.push (t, d.toExpr)
+  let order ← orderHere
+  for (fact, proof) in (facts.extract (facts.size - armsTried) facts.size).reverse do
+    -- The fact as it is, and with one chosen word written out: writing out all of them spends the two splits on words
+    -- that other facts know, and loses what they say about them.
+    let words := (collectFVars {} fact).fvarIds.filterMap fun x => chosen[x]?.map (x, ·)
+    for word in #[none] ++ words.map some do
+      let now ← match word with
+        | none => pure (fact, proof)
+        | some (x, i, eq) => putIn fact proof (.fvar x) i eq
+      unless (now.1.find? (·.isAppOfArity ``ite 5)).isSome do continue
+      if let some wrong ← wrongByArms? order now.1 now.2 2 then return some wrong
+  return none
+
 end LeanSVM.Compiler.Meaning

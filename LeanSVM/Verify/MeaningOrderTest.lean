@@ -42,4 +42,19 @@ example (a b m : UInt64) (_hm : (if a ≤ b then 0 else b) = m) (_h : a < m) (_k
   fail_if_success (exfalso; order_close)
   trivial
 
+/-- Closes the goal where one fact cannot be with its `if`s decided. -/
+elab "arms_close" : tactic => withMainContext do
+  let some wrong ← armsWrong? | throwError "no contradiction"
+  let g ← getMainGoal
+  g.assign (← mkFalseElim (← g.getType) wrong)
+
+-- a fact with a sum with 0 in one arm, against another fact in the other
+example (c d : Prop) [Decidable c] [Decidable d] (a b v : UInt64) (hv : (if c then 0 else b) = v)
+    (h : a ≤ a + b) (k : ¬a ≤ a + (if d then 0 else v)) : False := by arms_close
+
+-- not where an arm can be
+example (c : Prop) [Decidable c] (a b v : UInt64) (_hv : (if c then 0 else b) = v) (_k : ¬a ≤ a + v) : True := by
+  fail_if_success (exfalso; arms_close)
+  trivial
+
 end LeanSVM.Verify.MeaningOrderTest

@@ -756,6 +756,14 @@ def closeByOrder (g : MVarId) (new : Option FVarId := none) : SameM Bool := g.wi
   g.assign (← mkFalseElim (← g.getType) wrong)
   return true
 
+/-- Closes `g` where one fact cannot be, see `armsWrong?`. -/
+def closeByArms (g : MVarId) : SameM Bool := g.withContext do
+  let some wrong ← armsWrong? | return false
+  check wrong
+  learn wrong
+  g.assign (← mkFalseElim (← g.getType) wrong)
+  return true
+
 /-- What is left of the limit that holds here, if there is one. -/
 def heartbeatsLeft : SameM (Option Nat) := do
   let c ← readThe Core.Context
@@ -2825,6 +2833,8 @@ partial def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext
   -- the splits, which are on the first conditions that they meet and fail slowly where it is the case.
   if splits > 0 then
     if ← closeByChosenValue g then return
+    -- Before the search: where a path cannot happen only with an `if` taken apart, that spends all there is.
+    if ← closeByArms g then return
   let m := (← mkFreshExprSyntheticOpaqueMVar (mkConst ``False)).mvarId!
   let s ← Tactic.saveState
   try closeOrFailAs false m splits
