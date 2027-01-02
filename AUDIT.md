@@ -74,6 +74,10 @@ A program's own theorems may assume more, and name it:
   succeed on these accounts, the call succeeds. Compute budget and call depth are assumed to suffice.
 - `Deployed` ([`Verify/CalleeDeployed.lean`](LeanSVM/Verify/CalleeDeployed.lean)): a given program is at a given
   address.
+- `Partner` ([`Verify/TwoPrograms.lean`](LeanSVM/Verify/TwoPrograms.lean)), for a promise about two programs: what is
+  assumed of the calls of each, which addresses only it signs for, and that the other does not call back into it. A
+  `JointHistory` also takes it that the instructions of one program inside an instruction of the other are seen by both
+  on the same chain.
 
 Where the model differs from the chain:
 

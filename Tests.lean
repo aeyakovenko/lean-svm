@@ -98,6 +98,8 @@ import LeanSVM.Verify.OfferCallDirectTest
 import LeanSVM.Verify.TransactionHandlerSignedTest
 import LeanSVM.Verify.SignedEntryWithTest
 import LeanSVM.Verify.TransactionHandlerSignedRunTest
+import LeanSVM.Verify.TwoProgramsTest
+import LeanSVM.Verify.TwoProgramsRunTest
 import LeanSVM.Verify.TransactionHandlerSignedWorksTest
 import LeanSVM.Verify.TransactionHandlerMintWorksTest
 import LeanSVM.Verify.TransactionHandlerTransferWorksTest
