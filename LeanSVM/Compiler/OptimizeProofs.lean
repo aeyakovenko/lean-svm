@@ -3964,6 +3964,19 @@ private def neededConsts (f : Func) (full : Std.HashMap BlockId (List (VReg × U
     let kept := (full.getD b.id []).filter (need.getD b.id {}).contains
     if kept.isEmpty then none else some (b.id, kept)
 
+/-- Whether `a` is found in `b` in order, by one walk along both. -/
+private def subsequence : List (VReg × UInt64) → List (VReg × UInt64) → Bool
+  | [], _ => true
+  | _ :: _, [] => false
+  | x :: xs, y :: ys => if x == y then subsequence xs ys else subsequence (x :: xs) ys
+
+/-- The facts of `a` that `b` has too. Mostly that is all of them, in the same order. -/
+private def meetConsts (a b : List (VReg × UInt64)) : List (VReg × UInt64) :=
+  if subsequence a b then a
+  else
+    let has := Std.HashSet.ofList b
+    a.filter has.contains
+
 /-- Untrusted certificate producer for `checkJumpThreadStep`: computes the fixed-point
     per-block constant map (starting empty at block 0 and intersecting incoming edges) and
     the dispatch-block parameter list. -/
@@ -4008,8 +4021,6 @@ def computeJumpThreadCert (f : Func) :
   inMap := inMap.insert 0 (some [])
   let mut blkMap : Std.HashMap BlockId Block := {}
   for b in f.blocks do blkMap := blkMap.insert b.id b
-  let intersectConsts (a b : List (VReg × UInt64)) : List (VReg × UInt64) :=
-    a.filter fun (r, v) => b.any (fun (r2, v2) => r2 == r && v2 == v)
   let transferEdge (endCs : List (VReg × UInt64)) (tb : Block) (args : Array VReg) : List (VReg × UInt64) :=
     let kept := endCs.filter fun (r, _) => !tb.params.contains r
     let added := (tb.params.toList.zip args.toList).filterMap fun (p, a) =>
@@ -4017,24 +4028,30 @@ def computeJumpThreadCert (f : Func) :
       | some (_, v) => some (p, v)
       | none => none
     added ++ kept
+  -- A block whose facts have not changed since its last visit would change nothing.
+  let mut dirty : Std.HashSet BlockId := ({} : Std.HashSet BlockId).insert 0
   for _ in [0:f.blocks.size + 4] do
     let mut changed := false
     for b in f.blocks do
-      if let some inCs := inMap.getD b.id none then
-        let endCs := stepConstsStmts inCs b.stmts.toList
-        for (tgt, args) in b.term.edges do
-          if let some tb := blkMap.get? tgt then
-            if tb.params.size == args.size then
-              let edgeCs := transferEdge endCs tb args
-              match inMap.getD tgt none with
-              | none =>
-                inMap := inMap.insert tgt (some edgeCs)
-                changed := true
-              | some curCs =>
-                let joined := intersectConsts curCs edgeCs
-                if joined.length != curCs.length then
-                  inMap := inMap.insert tgt (some joined)
+      if dirty.contains b.id then
+        dirty := dirty.erase b.id
+        if let some inCs := inMap.getD b.id none then
+          let endCs := stepConstsStmts inCs b.stmts.toList
+          for (tgt, args) in b.term.edges do
+            if let some tb := blkMap.get? tgt then
+              if tb.params.size == args.size then
+                let edgeCs := transferEdge endCs tb args
+                match inMap.getD tgt none with
+                | none =>
+                  inMap := inMap.insert tgt (some edgeCs)
+                  dirty := dirty.insert tgt
                   changed := true
+                | some curCs =>
+                  let joined := meetConsts curCs edgeCs
+                  if joined.length != curCs.length then
+                    inMap := inMap.insert tgt (some joined)
+                    dirty := dirty.insert tgt
+                    changed := true
     if !changed then break
   -- Seed every unreachable block (e.g. dead blocks `forwardOpt` leaves for `cfgCleanup`) with the
   -- single-definition `constImm` set rather than `[]`, then re-converge so `checkJumpThreadStep`'s
@@ -4043,24 +4060,29 @@ def computeJumpThreadCert (f : Func) :
   for b in f.blocks do
     if (inMap.getD b.id none).isNone then
       inMap := inMap.insert b.id (some singleDefConsts)
+      dirty := dirty.insert b.id
   for _ in [0:f.blocks.size + 4] do
     let mut changed := false
     for b in f.blocks do
-      if let some inCs := inMap.getD b.id none then
-        let endCs := stepConstsStmts inCs b.stmts.toList
-        for (tgt, args) in b.term.edges do
-          if let some tb := blkMap.get? tgt then
-            if tb.params.size == args.size then
-              let edgeCs := transferEdge endCs tb args
-              match inMap.getD tgt none with
-              | none =>
-                inMap := inMap.insert tgt (some edgeCs)
-                changed := true
-              | some curCs =>
-                let joined := intersectConsts curCs edgeCs
-                if joined.length != curCs.length then
-                  inMap := inMap.insert tgt (some joined)
+      if dirty.contains b.id then
+        dirty := dirty.erase b.id
+        if let some inCs := inMap.getD b.id none then
+          let endCs := stepConstsStmts inCs b.stmts.toList
+          for (tgt, args) in b.term.edges do
+            if let some tb := blkMap.get? tgt then
+              if tb.params.size == args.size then
+                let edgeCs := transferEdge endCs tb args
+                match inMap.getD tgt none with
+                | none =>
+                  inMap := inMap.insert tgt (some edgeCs)
+                  dirty := dirty.insert tgt
                   changed := true
+                | some curCs =>
+                  let joined := meetConsts curCs edgeCs
+                  if joined.length != curCs.length then
+                    inMap := inMap.insert tgt (some joined)
+                    dirty := dirty.insert tgt
+                    changed := true
     if !changed then break
   let full : Std.HashMap BlockId (List (VReg × UInt64)) :=
     f.blocks.foldl (fun m b => m.insert b.id ((inMap.getD b.id none).getD [])) {}
