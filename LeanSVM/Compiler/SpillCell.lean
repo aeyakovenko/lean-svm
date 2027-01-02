@@ -309,8 +309,9 @@ theorem evalIRStmt_keeps_cell {s : Stmt} {ir ir' : IRState} {a : UInt64} (hna : 
       | cases he; rfl
       | cases he
 
-/-- The host calls after which the stack cell is unchanged: every span that they write is below it. What they read is
-not the business of this check. A call that is not listed is refused. -/
+/-- The host calls after which the stack cell is unchanged: every span that they write is below it. What `sol_memcpy_`
+and `sol_memcmp_` read misses it too (`missesCell`, the condition of a plain load), so a program does not see the
+count; a source in `.rodata` is refused, like a plain load of it. A call that is not listed is refused. -/
 def syscallKeepsCell (spHi : Int) (env : SpillEnv) (sym : String) (args : Array VReg) : Bool :=
   let a (i : Nat) := (args[i]?.map env.get).getD .unknown
   let upTo (i : Nat) (check : Nat → Bool) : Bool :=
@@ -322,8 +323,8 @@ def syscallKeepsCell (spHi : Int) (env : SpillEnv) (sym : String) (args : Array 
   match sym with
   | "sol_log_64_" | "sol_log_compute_units_" => true
   | "sol_memset_" => upTo 2 fun n => cellSpan spHi (a 0) n
-  | "sol_memcpy_" => upTo 2 fun n => cellSpan spHi (a 0) n
-  | "sol_memcmp_" => cellSpan spHi (a 3) 4
+  | "sol_memcpy_" => upTo 2 fun n => cellSpan spHi (a 0) n && missesCell spHi (a 1) n
+  | "sol_memcmp_" => cellSpan spHi (a 3) 4 && upTo 2 fun n => missesCell spHi (a 0) n && missesCell spHi (a 1) n
   | "sol_get_clock_sysvar" => cellSpan spHi (a 0) 40
   | "sol_get_rent_sysvar" => cellSpan spHi (a 0) 24
   | "sol_get_return_data" => upTo 1 fun n => n == 0 || (cellSpan spHi (a 0) n && cellSpan spHi (a 2) 32)
@@ -503,11 +504,11 @@ theorem solanaSyscallSem_keeps_cell {sp spHi frameLo : Int} {env : SpillEnv} {sy
     simp only [CompileProofs.solanaSyscallSem] at hSys
     obtain ⟨s', hR, rfl⟩ := unit_some hSys
     exact memset_away _ _ _ _ _ _ (e3 ▸ le) (e1 ▸ away 0 n ok) hR
-  · obtain ⟨n, le, ok⟩ := bounded 2 _ hOk
+  · obtain ⟨n, le, ok⟩ := bounded 2 (fun n => cellSpan spHi (v 0) n && missesCell spHi (v 1) n) hOk
     simp only [CompileProofs.solanaSyscallSem] at hSys
     obtain ⟨s', hR, rfl⟩ := unit_some hSys
-    exact memcpy_away _ _ _ _ _ _ (e3 ▸ le) (e1 ▸ away 0 n ok) hR
-  · have out := e4 ▸ away 3 4 hOk
+    exact memcpy_away _ _ _ _ _ _ (e3 ▸ le) (e1 ▸ away 0 n (Bool.and_eq_true_iff.mp ok).1) hR
+  · have out := e4 ▸ away 3 4 (Bool.and_eq_true_iff.mp hOk).1
     simp only [CompileProofs.solanaSyscallSem] at hSys
     obtain ⟨s', hR, rfl⟩ := unit_some hSys
     unfold sysMemcmp at hR

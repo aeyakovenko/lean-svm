@@ -4,8 +4,8 @@ import LeanSVM.Compiler.SpillCertSynth
 # `alloc` in the certificate-checking spill analysis (lean-svm#173)
 
 `checkSpillProgFrame` follows a buffer: loads and stores in it pass, beside a host call that writes into it. A host
-call that reads through a pointer is refused in such a program, except `sol_memcpy_` and `sol_memcmp_`, which are
-judged by what they write.
+call that reads through a pointer is refused in such a program, except `sol_memcpy_` and `sol_memcmp_`, whose reads
+must miss the cell as a plain load does.
 -/
 
 set_option autoImplicit false
@@ -145,17 +145,13 @@ def writes : List (String × Array VReg × Array VReg) :=
 /-- info: true -/
 #guard_msgs in #eval writes.all fun (sym, _, over) => !accepted (calls sym over)
 
-/-- `sol_memcpy_` and `sol_memcmp_` reading over the cell, each writing inside the buffer. This check accepts them: it
-looks at what a host call writes, not at what it reads (`syscallKeepsCell`). The program does see the cell, whose
-content differs between SolanaM and sBPF, and what covers that is elsewhere: `LowerStackCell.CellClean`, a premise of
-the `--certify` theorems, is false for such a program, and the kernel-proof path, which discharges it, refuses both
-calls in a program that allocates (`CellCheck.checkHostSafeAlloc`). -/
+/-- `sol_memcpy_` and `sol_memcmp_` reading over the cell, each writing inside the buffer. -/
 def cellReads : List (String × Array VReg) :=
   [("sol_memcpy_", #[1, 2, 3]),
    ("sol_memcmp_", #[2, 1, 3, 1]),
    ("sol_memcmp_", #[1, 2, 3, 1])]
 
-/-- info: [true, true, true] -/
+/-- info: [false, false, false] -/
 #guard_msgs in #eval cellReads.map fun (sym, args) => accepted (calls sym args)
 -- A load of the cell is refused.
 /-- info: false -/
