@@ -5578,15 +5578,20 @@ def manyFamilyJumps : Nat := 64
 both sources, which cost no more than it saved up to 8, and at 39 took a statement from 0.02e9 heartbeats to 7e9. -/
 def smallBlock : Nat := 12
 
-/-- The number of places in `e` where a block splits or goes on in one of `blocks`. -/
-partial def splitsAndCalls (isBlock : Name → Bool) (e : Expr) : Nat :=
-  match e with
-  | .app f a => splitsAndCalls isBlock f + splitsAndCalls isBlock a
-  | .const n _ => if n == ``ite || n == ``dite || isBlock n then 1 else 0
-  | .lam _ t b _ | .forallE _ t b _ => splitsAndCalls isBlock t + splitsAndCalls isBlock b
-  | .letE _ t v b _ => splitsAndCalls isBlock t + splitsAndCalls isBlock v + splitsAndCalls isBlock b
-  | .mdata _ b | .proj _ _ b => splitsAndCalls isBlock b
-  | _ => 0
+/-- The number of places in `e` where a block splits or goes on in one of `blocks`. A part that `e` shares is counted
+at each of its places and looked at once. -/
+partial def splitsAndCalls (isBlock : Name → Bool) (e : Expr) : StateM (Std.HashMap Expr Nat) Nat := do
+  if let some n := (← get)[e]? then return n
+  let go := splitsAndCalls isBlock
+  let n ← match e with
+    | .app f a => pure ((← go f) + (← go a))
+    | .const c _ => pure (if c == ``ite || c == ``dite || isBlock c then 1 else 0)
+    | .lam _ t b _ | .forallE _ t b _ => pure ((← go t) + (← go b))
+    | .letE _ t v b _ => pure ((← go t) + (← go v) + (← go b))
+    | .mdata _ b | .proj _ _ b => go b
+    | _ => pure 0
+  modify (·.insert e n)
+  return n
 
 /-- The jumps to one block, where those of a statement that one split has made are put together, the last split
 first, until none is left to put together. -/
@@ -6112,7 +6117,7 @@ elab_rules : tactic
         let found ← (#[jumps] ++ beside.map (·.2.2)).mapM Same.reachable
         modify fun s => { s with jumps := s.jumps.filter (·.1 != n) }
         let before := found.flatten.size
-        let size := (((env.find? n).bind (·.value?)).map (Same.splitsAndCalls blocks.contains)).getD 0
+        let size := (((env.find? n).bind (·.value?)).map fun v => (Same.splitsAndCalls blocks.contains v).run' {}).getD 0
         let together ← if size ≤ Same.smallBlock then Same.families found.flatten else pure found.flatten
         trace[svm.same] "{n}: {size} splits and calls, {before} jumps of families, {together.size} after they are put \
           together"
