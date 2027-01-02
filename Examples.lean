@@ -12,6 +12,8 @@ import Examples.DutchAuction
 import Examples.BondingCurve
 import Examples.CompilerRegression
 import Examples.ClockReplay
+import Examples.CertifySyscalls
+import Examples.CertifySyscallsRefused
 import Examples.HelperWalkReplay
 import Examples.PdaReturnData
 import Examples.Blake3Secp256k1
