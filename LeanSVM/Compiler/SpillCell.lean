@@ -736,6 +736,13 @@ def AllocFacts (p : Program) (c : AllocBound.AllocCert) (maxDepth : Nat) (frameL
 def needOf (c : AllocBound.AllocCert) (u : Nat) (f : Func) : Array Nat :=
   if u = 0 then c.entry else c.helper f.labelPrefix
 
+def loopsOf (c : AllocBound.AllocCert) (u : Nat) (f : Func) : AllocBound.Loops :=
+  if u = 0 then c.entryLoops else c.loops f.labelPrefix
+
+/-- The bytes a run from the head of block `bid` may still take with the registers `regs`. -/
+def takeOf (c : AllocBound.AllocCert) (u : Nat) (f : Func) (bid : BlockId) (regs : VReg → UInt64) : Nat :=
+  AllocBound.needAt (loopsOf c u f) (needOf c u f) bid regs
+
 def bytesOf (c : AllocBound.AllocCert) (ss : List Stmt) : Nat :=
   AllocBound.stmtsBytes c ss
 
@@ -754,9 +761,10 @@ theorem Grew.after {lo m0 m1 m2 b0 b1} (le : lo.isSome = true → AllocBound.tak
   have := grew some
   omega
 
-/-- Room for the statements still to run, which are all well formed. -/
-def Fits (p : Program) (c : AllocBound.AllocCert) (maxDepth : Nat) (lo : Option Int) (mem : UInt64 → UInt8) (ss : List Stmt) : Prop :=
-  lo.isSome = true → ss.all (AllocBound.stmtOk p) = true ∧
+/-- Room for the statements still to run, which are all well formed and call helpers as the certificate says. -/
+def Fits (p : Program) (c : AllocBound.AllocCert) (maxDepth : Nat) (lo : Option Int) (mem : UInt64 → UInt8)
+    (regs : VReg → UInt64) (ss : List Stmt) : Prop :=
+  lo.isSome = true → ss.all (AllocBound.stmtOk p) = true ∧ AllocBound.Sound p c regs ss ∧
     AllocBound.taken mem + bytesOf c ss ≤ AllocBound.room maxDepth
 
 theorem SameCell.taken {mem mem' : UInt64 → UInt8} (h : SameCell mem mem') :
@@ -770,35 +778,43 @@ theorem room_lt (maxDepth : Nat) : AllocBound.room maxDepth < 2 ^ 64 := by
 theorem table_of {p : Program} {c : AllocBound.AllocCert} {maxDepth u : Nat} {f : Func}
     (h : AllocBound.verifyAllocCert p maxDepth c = true)
     (hf : u = 0 ∧ f = p.entry ∨ u ≠ 0 ∧ f ∈ p.helpers.toList) :
-    AllocBound.Table p (c) f (needOf c u f) := by
+    AllocBound.Table p c f (needOf c u f) (loopsOf c u f) := by
   obtain ⟨_, entry, _, helpers⟩ := AllocBound.verify_parts h
-  unfold needOf
+  unfold needOf loopsOf
   rcases hf with ⟨rfl, rfl⟩ | ⟨ne, mem⟩
   · exact entry
-  · rw [ite_eq_right ne]
+  · rw [ite_eq_right ne, ite_eq_right ne]
     exact helpers f mem
 
-theorem Fits.room {p c maxDepth frameLo lo mem s ss} (facts : AllocFacts p c maxDepth frameLo lo)
-    (fits : Fits p c maxDepth lo mem (s :: ss)) : AllocRoom frameLo lo s mem := by
+/-- At the start of the program. -/
+theorem Room.entry {p c maxDepth frameLo lo mem} (facts : AllocFacts p c maxDepth frameLo lo)
+    (zero : lo.isSome = true → AllocBound.taken mem = 0) (regs : VReg → UInt64) :
+    Room maxDepth lo mem (takeOf c 0 p.entry 0 regs) := by
+  intro some
+  obtain ⟨l, eq⟩ := Option.isSome_iff_exists.mp some
+  rw [zero some, Nat.zero_add]
+  exact (AllocBound.verify_parts (facts l eq).1).2.2.1 regs
+
+theorem Fits.room {p c maxDepth frameLo lo mem regs s ss} (facts : AllocFacts p c maxDepth frameLo lo)
+    (fits : Fits p c maxDepth lo mem regs (s :: ss)) : AllocRoom frameLo lo s mem := by
   intro d size l alloc eq
   obtain ⟨checked, floor, above⟩ := facts l eq
-  obtain ⟨ok, fit⟩ := fits (by rw [eq]; rfl)
+  obtain ⟨ok, _, fit⟩ := fits (by rw [eq]; rfl)
   rw [List.all_cons, Bool.and_eq_true] at ok
   have top := (AllocBound.verify_parts checked).1
   exact allocRoom_of_taken floor above top ok.1 fit d size l alloc rfl
 
 /-- One statement that is neither a call nor a syscall. -/
-theorem Fits.plain {p c maxDepth lo s ss} {ir ir1 : IRState} (fits : Fits p c maxDepth lo ir.mem (s :: ss))
+theorem Fits.plain {p c maxDepth lo s ss} {ir ir1 : IRState} (fits : Fits p c maxDepth lo ir.mem ir.vregs (s :: ss))
     (keeps : lo.isSome = true → s.isAlloc = false → SameCell ir.mem ir1.mem)
     (run : evalIRStmt s ir = some ir1) :
-    Fits p c maxDepth lo ir1.mem ss ∧
+    Fits p c maxDepth lo ir1.mem ir1.vregs ss ∧
       (lo.isSome = true → AllocBound.taken ir1.mem + bytesOf c ss ≤
         AllocBound.taken ir.mem + bytesOf c (s :: ss)) := by
   have step : lo.isSome = true → ss.all (AllocBound.stmtOk p) = true ∧
-      AllocBound.taken ir1.mem ≤ AllocBound.taken ir.mem +
-        AllocBound.stmtBytes (c) s := by
+      AllocBound.taken ir1.mem ≤ AllocBound.taken ir.mem + AllocBound.stmtBytes c s := by
     intro some
-    obtain ⟨ok, fit⟩ := fits some
+    obtain ⟨ok, _, fit⟩ := fits some
     rw [List.all_cons, Bool.and_eq_true] at ok
     refine ⟨ok.2, AllocBound.plain_taken (bound := AllocBound.room maxDepth) ?_ ok.1 run ?_ (room_lt _)⟩
     · intro notAlloc _
@@ -811,108 +827,153 @@ theorem Fits.plain {p c maxDepth lo s ss} {ir ir1 : IRState} (fits : Fits p c ma
   constructor
   · intro some
     obtain ⟨ok, le⟩ := step some
-    have fit := (fits some).2
+    obtain ⟨_, sound, fit⟩ := fits some
     simp only [bytesOf, AllocBound.stmtsBytes] at fit ⊢
-    exact ⟨ok, by omega⟩
+    exact ⟨ok, sound.plain run, by omega⟩
   · intro some
     have le := (step some).2
     simp only [bytesOf, AllocBound.stmtsBytes]
     omega
 
 /-- A host call takes nothing. -/
-theorem Fits.host {p c maxDepth lo dst sym args ss mem mem'}
-    (fits : Fits p c maxDepth lo mem (.syscall dst sym args :: ss))
-    (keeps : lo.isSome = true → SameCell mem mem') :
-    Fits p c maxDepth lo mem' ss ∧ (lo.isSome = true → AllocBound.taken mem' + bytesOf c ss ≤
-      AllocBound.taken mem + bytesOf c (.syscall dst sym args :: ss)) := by
-  have same : lo.isSome = true → AllocBound.taken mem' = AllocBound.taken mem := fun h => (SameCell.taken (keeps h))
+theorem Fits.host {p c maxDepth lo dst sym args ss mem'} {ir : IRState}
+    (fits : Fits p c maxDepth lo ir.mem ir.vregs (.syscall dst sym args :: ss)) (rv : UInt64)
+    (keeps : lo.isSome = true → SameCell ir.mem mem') :
+    Fits p c maxDepth lo mem' (ProgramCallRefinement.retState ir dst rv mem').vregs ss ∧
+      (lo.isSome = true → AllocBound.taken mem' + bytesOf c ss ≤
+        AllocBound.taken ir.mem + bytesOf c (.syscall dst sym args :: ss)) := by
+  have same : lo.isSome = true → AllocBound.taken mem' = AllocBound.taken ir.mem := fun h => SameCell.taken (keeps h)
   constructor
   · intro some
-    obtain ⟨ok, fit⟩ := fits some
+    obtain ⟨ok, sound, fit⟩ := fits some
     rw [List.all_cons, Bool.and_eq_true] at ok
     simp only [bytesOf, AllocBound.stmtsBytes, AllocBound.stmtBytes] at fit ⊢
-    exact ⟨ok.2, by rw [same some]; omega⟩
+    exact ⟨ok.2, sound.syscall rv mem', by rw [same some]; omega⟩
   · intro some
     rw [same some]
     simp only [bytesOf, AllocBound.stmtsBytes, AllocBound.stmtBytes]
     omega
 
+/-- What the helper may take, with the arguments as its registers, is what the certificate counts for the call. -/
+theorem Fits.whole {p c maxDepth frameLo lo s ss name args hf i mem} {ir : IRState}
+    (facts : AllocFacts p c maxDepth frameLo lo) (fits : Fits p c maxDepth lo mem ir.vregs (s :: ss))
+    (call : AllocBound.Calls name args s) (find : findHelper? p.helpers.toList name = some hf)
+    (arity : (args.size == hf.params.size) = true) (m : UInt64 → UInt8) (sp rb : UInt64) (rd : ByteArray)
+    (some : lo.isSome = true) :
+    takeOf c (i + 1) hf 0 (initFuncIRState hf (args.toList.map ir.vregs) m sp rb rd).vregs = c.whole name ∧
+      AllocBound.stmtBytes c s = c.whole name := by
+  obtain ⟨l, eq⟩ := Option.isSome_iff_exists.mp some
+  obtain ⟨mem, label⟩ := AllocBound.helper_of_find find
+  have table := (AllocBound.verify_parts (facts l eq).1).2.2.2 hf mem
+  have sound := (fits some).2.1
+  refine ⟨?_, by cases call <;> rfl⟩
+  unfold takeOf loopsOf needOf
+  rw [ite_eq_right (Nat.succ_ne_zero i), ite_eq_right (Nat.succ_ne_zero i)]
+  refine AllocBound.table_call table (by simpa using arity) find label (sound.atCalls call) sp rb rd m
+
 /-- Entering a helper: there is room for what it may take. -/
-theorem Fits.enter {p c maxDepth lo mem s ss name hf i}
-    (fits : Fits p c maxDepth lo mem (s :: ss))
-    (call : AllocBound.stmtBytes (c) s =
-      (c).whole name)
-    (find : findHelper? p.helpers.toList name = some hf) :
-    Room maxDepth lo mem ((needOf c (i + 1) hf).getD 0 0) := by
+theorem Fits.enter {p c maxDepth frameLo lo s ss name args hf i mem} {ir : IRState}
+    (fits : Fits p c maxDepth lo mem ir.vregs (s :: ss)) (facts : AllocFacts p c maxDepth frameLo lo)
+    (call : AllocBound.Calls name args s) (find : findHelper? p.helpers.toList name = some hf)
+    (arity : (args.size == hf.params.size) = true) {m : UInt64 → UInt8} {sp rb : UInt64} {rd : ByteArray} :
+    Room maxDepth lo mem (takeOf c (i + 1) hf 0 (initFuncIRState hf (args.toList.map ir.vregs) m sp rb rd).vregs) := by
   intro some
-  have fit := (fits some).2
-  simp only [bytesOf, AllocBound.stmtsBytes, call] at fit
-  unfold needOf
-  rw [ite_eq_right (Nat.succ_ne_zero i), (AllocBound.helper_of_find find).2]
-  unfold AllocBound.AllocCert.whole at fit
+  obtain ⟨whole, bytes⟩ := Fits.whole (i := i) facts fits call find arity m sp rb rd some
+  have fit := (fits some).2.2
+  simp only [bytesOf, AllocBound.stmtsBytes, bytes] at fit
+  rw [whole]
   omega
 
 /-- Back from a helper that took at most what its entry may. -/
-theorem Fits.back {p c maxDepth lo mem mem' s ss name hf i}
-    (fits : Fits p c maxDepth lo mem (s :: ss))
-    (call : AllocBound.stmtBytes (c) s =
-      (c).whole name)
-    (find : findHelper? p.helpers.toList name = some hf)
-    (grew : Grew lo mem mem' ((needOf c (i + 1) hf).getD 0 0)) :
-    Fits p c maxDepth lo mem' ss ∧ (lo.isSome = true → AllocBound.taken mem' + bytesOf c ss ≤
-      AllocBound.taken mem + bytesOf c (s :: ss)) := by
-  have le : lo.isSome = true → AllocBound.taken mem' ≤
-      AllocBound.taken mem + (c).whole name := by
-    intro some
-    have := grew some
-    unfold needOf at this
-    rw [ite_eq_right (Nat.succ_ne_zero i), (AllocBound.helper_of_find find).2] at this
-    exact this
-  constructor
-  · intro some
-    obtain ⟨ok, fit⟩ := fits some
-    rw [List.all_cons, Bool.and_eq_true] at ok
-    have := le some
-    simp only [bytesOf, AllocBound.stmtsBytes, call] at fit ⊢
-    exact ⟨ok.2, by omega⟩
-  · intro some
-    have := le some
-    simp only [bytesOf, AllocBound.stmtsBytes, call]
-    omega
+private theorem Fits.after {p c maxDepth frameLo lo mem' s ss name args hf i mem} {ir : IRState}
+    (fits : Fits p c maxDepth lo mem ir.vregs (s :: ss)) (facts : AllocFacts p c maxDepth frameLo lo)
+    (call : AllocBound.Calls name args s) (find : findHelper? p.helpers.toList name = some hf)
+    (arity : (args.size == hf.params.size) = true) {m : UInt64 → UInt8} {sp rb : UInt64} {rd : ByteArray}
+    (grew : Grew lo mem mem' (takeOf c (i + 1) hf 0
+      (initFuncIRState hf (args.toList.map ir.vregs) m sp rb rd).vregs)) (some : lo.isSome = true) :
+    AllocBound.taken mem' + bytesOf c ss ≤ AllocBound.taken mem + bytesOf c (s :: ss) := by
+  obtain ⟨whole, bytes⟩ := Fits.whole (i := i) facts fits call find arity m sp rb rd some
+  have := grew some
+  rw [whole] at this
+  simp only [bytesOf, AllocBound.stmtsBytes, bytes]
+  omega
 
-/-- At the head of a block: the statements fit, and so does every successor after them. -/
-theorem Room.block {p c maxDepth frameLo lo u f bid b mem}
+theorem Fits.back {p c maxDepth frameLo lo mem' dst ss name args hf i mem} {ir : IRState}
+    (fits : Fits p c maxDepth lo mem ir.vregs (.call dst name args :: ss)) (rv : UInt64)
+    (facts : AllocFacts p c maxDepth frameLo lo) (find : findHelper? p.helpers.toList name = some hf)
+    (arity : (args.size == hf.params.size) = true) {m : UInt64 → UInt8} {sp rb : UInt64} {rd : ByteArray}
+    (grew : Grew lo mem mem' (takeOf c (i + 1) hf 0
+      (initFuncIRState hf (args.toList.map ir.vregs) m sp rb rd).vregs)) :
+    Fits p c maxDepth lo mem' (ProgramCallRefinement.retState ir dst rv mem').vregs ss ∧
+      (lo.isSome = true → AllocBound.taken mem' + bytesOf c ss ≤
+        AllocBound.taken mem + bytesOf c (.call dst name args :: ss)) := by
+  have le := Fits.after fits facts (.one dst) find arity grew
+  refine ⟨fun some => ?_, le⟩
+  obtain ⟨ok, sound, fit⟩ := fits some
+  rw [List.all_cons, Bool.and_eq_true] at ok
+  exact ⟨ok.2, sound.call rv mem', Nat.le_trans (le some) fit⟩
+
+theorem Fits.backTagWord {p c maxDepth frameLo lo mem' t w ss name args hf i mem} {ir : IRState}
+    (fits : Fits p c maxDepth lo mem ir.vregs (.callTagWord t w name args :: ss)) (a b : UInt64)
+    (facts : AllocFacts p c maxDepth frameLo lo) (find : findHelper? p.helpers.toList name = some hf)
+    (arity : (args.size == hf.params.size) = true) {m : UInt64 → UInt8} {sp rb : UInt64} {rd : ByteArray}
+    (grew : Grew lo mem mem' (takeOf c (i + 1) hf 0
+      (initFuncIRState hf (args.toList.map ir.vregs) m sp rb rd).vregs)) :
+    Fits p c maxDepth lo mem' (((ir.setMem mem').setVReg t a).setVReg w b).vregs ss ∧
+      (lo.isSome = true → AllocBound.taken mem' + bytesOf c ss ≤
+        AllocBound.taken mem + bytesOf c (.callTagWord t w name args :: ss)) := by
+  have le := Fits.after fits facts (.two t w) find arity grew
+  refine ⟨fun some => ?_, le⟩
+  obtain ⟨ok, sound, fit⟩ := fits some
+  rw [List.all_cons, Bool.and_eq_true] at ok
+  exact ⟨ok.2, sound.callTagWord a b mem', Nat.le_trans (le some) fit⟩
+
+/-- At the head of a block: the statements fit. -/
+theorem Room.block {p c maxDepth frameLo lo u f bid b mem regs}
     (facts : AllocFacts p c maxDepth frameLo lo)
     (node : u = 0 ∧ f = p.entry ∨ u ≠ 0 ∧ f ∈ p.helpers.toList)
     (find : findBlock? f.blocks.toList bid = some b)
-    (room : Room maxDepth lo mem ((needOf c u f).getD bid 0)) :
-    Fits p c maxDepth lo mem b.stmts.toList ∧ (lo.isSome = true →
-      bytesOf c b.stmts.toList + AllocBound.after (needOf c u f) (AllocBound.targets b.term)
-        ≤ (needOf c u f).getD bid 0) := by
+    (room : Room maxDepth lo mem (takeOf c u f bid regs)) :
+    Fits p c maxDepth lo mem regs b.stmts.toList ∧
+      (lo.isSome = true → bytesOf c b.stmts.toList ≤ takeOf c u f bid regs) := by
   have parts : lo.isSome = true → b.stmts.toList.all (AllocBound.stmtOk p) = true ∧
-      bytesOf c b.stmts.toList + AllocBound.after (needOf c u f) (AllocBound.targets b.term)
-        ≤ (needOf c u f).getD bid 0 := by
+      bytesOf c b.stmts.toList ≤ takeOf c u f bid regs ∧ AllocBound.Sound p c regs b.stmts.toList := by
     intro some
     obtain ⟨l, eq⟩ := Option.isSome_iff_exists.mp some
-    have table := table_of (facts l eq).1 node
-    exact AllocBound.table_block table find
-  refine ⟨fun some => ⟨(parts some).1, ?_⟩, fun some => (parts some).2⟩
+    have := room some
+    have := room_lt maxDepth
+    obtain ⟨ok, le, sound⟩ :=
+      AllocBound.table_block (table_of (facts l eq).1 node) find (show takeOf c u f bid regs < 2 ^ 64 by omega)
+    exact ⟨ok, le, sound.sound⟩
+  refine ⟨fun some => ⟨(parts some).1, (parts some).2.2, ?_⟩, fun some => (parts some).2.1⟩
   have := room some
-  have := (parts some).2
+  have := (parts some).2.1
   omega
 
 /-- Along an edge: what the block's statements took and what the successor may take fit what the block may take. -/
-theorem Room.jump {maxDepth lo mem mem1 bytes bid tgt t} {need : Array Nat}
-    (room : Room maxDepth lo mem (need.getD bid 0)) (body : Grew lo mem mem1 bytes)
-    (fit : lo.isSome = true → bytes + AllocBound.after need (AllocBound.targets t) ≤ need.getD bid 0)
-    (succ : tgt ∈ AllocBound.targets t) :
-    Room maxDepth lo mem1 (need.getD tgt 0) ∧ (lo.isSome = true →
-      AllocBound.taken mem1 + need.getD tgt 0 ≤ AllocBound.taken mem + need.getD bid 0) := by
+theorem Room.jump {p c maxDepth frameLo lo u f bid b} {ir ir1 : IRState} {σ : Type} {sys : IRSyscallSem σ}
+    {fuel : Nat} {env env1 : σ} {tgt args tb}
+    (room : Room maxDepth lo ir.mem (takeOf c u f bid ir.vregs)) (facts : AllocFacts p c maxDepth frameLo lo)
+    (node : u = 0 ∧ f = p.entry ∨ u ≠ 0 ∧ f ∈ p.helpers.toList)
+    (find : findBlock? f.blocks.toList bid = some b)
+    (run : evalIRProgBlocks.evalIRProgStmts p sys fuel b.stmts.toList ir env = some (ir1, env1))
+    (jump : evalIRTerm b.term ir1 = .jump tgt args) (findT : findBlock? f.blocks.toList tgt = some tb)
+    (arity : (args.size == tb.params.size) = true) (body : Grew lo ir.mem ir1.mem (bytesOf c b.stmts.toList)) :
+    Room maxDepth lo ir1.mem (takeOf c u f tgt (LowerProofs.bindBlockParams tb.params args ir1).vregs) ∧
+      (lo.isSome = true →
+        AllocBound.taken ir1.mem + takeOf c u f tgt (LowerProofs.bindBlockParams tb.params args ir1).vregs ≤
+          AllocBound.taken ir.mem + takeOf c u f bid ir.vregs) := by
   have le : lo.isSome = true →
-      AllocBound.taken mem1 + need.getD tgt 0 ≤ AllocBound.taken mem + need.getD bid 0 := fun some => by
+      AllocBound.taken ir1.mem + takeOf c u f tgt (LowerProofs.bindBlockParams tb.params args ir1).vregs ≤
+        AllocBound.taken ir.mem + takeOf c u f bid ir.vregs := fun some => by
+    obtain ⟨l, eq⟩ := Option.isSome_iff_exists.mp some
     have := body some
-    have := fit some
-    have := AllocBound.after_target (need := need) succ
+    have := room some
+    have := room_lt maxDepth
+    have : _ + takeOf c u f tgt _ ≤ takeOf c u f bid ir.vregs :=
+      AllocBound.table_jump (table_of (facts l eq).1 node) find
+        (show takeOf c u f bid ir.vregs < 2 ^ 64 by omega) run jump findT (by simpa using arity)
+    unfold bytesOf at *
     omega
   refine ⟨fun some => ?_, le⟩
   have := le some

@@ -160,6 +160,19 @@ def loopsEntry (input : Ptr) : SolanaM Unit := do
   clear input 8 2
   stampEach input 40 n
 
+/-- A call with a stack buffer of its own: `stackAlloc` is not given back before the program ends. -/
+@[noinline] def report (base j : UInt64) : SolanaM Unit := do
+  let buf ← stackAlloc 16
+  storeU64 buf 0 j
+  storeU64 buf 8 (j + 7)
+  let x ← loadU64 buf 8
+  storeU64 base 16 x
+
+/-- Takes a buffer on every turn, of at most sixteen (lean-svm#258). -/
+def reportsEntry (input : Ptr) : SolanaM Unit := do
+  let n ← loadU64 input
+  if n ≤ 16 then StepLoop.steps (fun j => report input j) 0 n else SolanaM.fail 7
+
 def searchEntry (input : Ptr) : SolanaM Unit := do
   let n ← loadU64 input
   let at_ ← search input n 5 0

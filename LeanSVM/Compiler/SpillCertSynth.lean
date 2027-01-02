@@ -1087,7 +1087,7 @@ private def outerPass (p : Program) (initStackSp : Int) (useAccWalk : Bool) (dep
                 [], [], [], [], false, [], [], [], []⟩
               (acc.1 ++ [(hf.labelPrefix, none')], acc.2))
     ([], ⟨st.table, eRun.result.2.2, st.runs.setIfInBounds 0 (some eRun)⟩)
-  (⟨frameLo, eRun.result.1, helperCerts, useAccWalk, allocLo, ⟨#[], []⟩⟩, next)
+  (⟨frameLo, eRun.result.1, helperCerts, useAccWalk, allocLo, ⟨#[], [], [], []⟩⟩, next)
 
 /-- Fixed-point whole-program `SpillProgCert` witness synthesizer. Untrusted: callers validate the
     result with the kernel-proved sound `checkSpillProgFrame` or `checkSpillProg`. -/
@@ -1122,7 +1122,7 @@ def synthSpillProgCert (p : Program) (initStackSp : Int := 0x200001000)
   { cert with
     -- as the analysis has it; written here, the theorem below need not look into the passes
     entry := { cert.entry with summary := { cert.entry.summary with calleeEntry := normEnv entryEnv } }
-    need := if p.allocates then AllocBound.computeAllocCert p maxDepth else ⟨#[], []⟩ }
+    need := if p.allocates then AllocBound.computeAllocCert p maxDepth else ⟨#[], [], [], []⟩ }
 
 /-- For any single-parameter entrypoint, `synthSpillProgCert` always sets
     `entry.summary.calleeEntry = { entries := [(p0, .inputPtr 0 0)] }` (zero-reduction structural fact). -/

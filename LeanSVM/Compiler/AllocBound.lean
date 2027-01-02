@@ -3,7 +3,7 @@
   `alloc_stays_above_frames` says that a program which passes never takes the count in `stackCell` down into the
   frames of the deepest call.
 -/
-import LeanSVM.Compiler.AllocCheck
+import LeanSVM.Compiler.AllocTurns
 import LeanSVM.Compiler.RuntimeFrameSafety
 import LeanSVM.Compiler.DataLenBoundsMem
 
@@ -30,45 +30,6 @@ def CellKept (p : Program) (ec : FuncCert) (hs : List FuncCert) (x : Input) : Pr
     Reach p ec hs x f fc d saved (.stmts (.syscall dst sym args :: ss)) ir env →
     solanaSyscallSem.call sym (evalCallArgs ir args) ir.mem env = some (rv, mem', env') →
     loadBytes mem' stackCell .b8 = loadBytes ir.mem stackCell .b8)
-
-/-- The table of the function `f` satisfies the inequalities. -/
-def Table (p : Program) (cert : AllocCert) (f : Func) (need : Array Nat) : Prop :=
-  checkFunc p cert need f = true
-
-theorem table_block {p cert f need bid b} (h : Table p cert f need)
-    (find : findBlock? f.blocks.toList bid = some b) :
-    b.stmts.toList.all (stmtOk p) = true ∧ blockNeed cert need b ≤ need.getD bid 0 := by
-  have mem : b ∈ f.blocks.toList := List.mem_of_find?_eq_some find
-  have id : b.id = bid := by
-    have := List.find?_some find
-    simpa using this
-  have := List.all_eq_true.mp ((checkFunc_eq p cert need f).symm.trans h) b mem
-  simp only [Bool.and_eq_true, decide_eq_true_eq] at this
-  exact id ▸ this
-
-theorem after_target {need ts t} (h : t ∈ ts) : need.getD t 0 ≤ after need ts := by
-  induction ts with
-  | nil => exact nomatch h
-  | cons u us ih =>
-    rcases List.mem_cons.mp h with rfl | h
-    · exact Nat.le_max_left _ _
-    · exact Nat.le_trans (ih h) (Nat.le_max_right _ _)
-
-theorem jump_target {t st tgt args} (h : evalIRTerm t st = .jump tgt args) : tgt ∈ targets t := by
-  cases t with
-  | ret v => cases h
-  | retTagWord t w => cases h
-  | unreach => cases h
-  | jmp u a => cases h; exact List.mem_singleton_self _
-  | br c u a e b =>
-    simp only [evalIRTerm] at h
-    split at h <;> cases h <;> simp [targets]
-  | brCmp op l r u a e b =>
-    simp only [evalIRTerm] at h
-    split at h <;> cases h <;> simp [targets]
-  | brCmpImm op l i u a e b =>
-    simp only [evalIRTerm] at h
-    split at h <;> cases h <;> simp [targets]
 
 /-- One statement that is neither a call nor a syscall takes at most its bytes. -/
 theorem plain_taken {p s ir ir' cert} {bound : Nat}
@@ -105,10 +66,13 @@ theorem helper_of_find {p : Program} {lbl hf} (h : findHelper? p.helpers.toList 
   simpa using this
 
 theorem verify_parts {p maxDepth cert} (h : verifyAllocCert p maxDepth cert = true) :
-    floorTop maxDepth ≤ 0x20003FFF8 ∧ Table p cert p.entry cert.entry ∧ cert.entry.getD 0 0 ≤ room maxDepth ∧
-      ∀ hf ∈ p.helpers.toList, Table p cert hf (cert.helper hf.labelPrefix) := by
-  simp only [verifyAllocCert, Bool.and_eq_true, decide_eq_true_eq] at h
-  exact ⟨h.1.1.1, h.1.1.2, h.1.2, fun hf mem => List.all_eq_true.mp h.2 hf mem⟩
+    floorTop maxDepth ≤ 0x20003FFF8 ∧ Table p cert p.entry cert.entry cert.entryLoops ∧
+      (∀ ρ, needAt cert.entryLoops cert.entry 0 ρ ≤ room maxDepth) ∧
+      ∀ hf ∈ p.helpers.toList, Table p cert hf (cert.helper hf.labelPrefix) (cert.loops hf.labelPrefix) := by
+  simp only [verifyAllocCert, Bool.and_eq_true, decide_eq_true_eq, List.isEmpty_iff] at h
+  refine ⟨h.1.1.1.1, h.1.1.1.2, fun ρ => ?_, fun hf mem => List.all_eq_true.mp h.2 hf mem⟩
+  rw [needAt, h.1.1.2, if_pos (show InRanges [] ρ from fun r mem => nomatch mem), table_turns h.1.1.1.2]
+  exact h.1.2
 
 theorem init_taken (g : Func) (args : List UInt64) (m : UInt64 → UInt8) (sp rb : UInt64) (rd : ByteArray) :
     taken (initFuncIRState g args m sp rb rd).mem = taken m :=
@@ -129,24 +93,25 @@ variable {p : Program} {ec : FuncCert} {hs : List FuncCert} {x : Input} {cert : 
 
 /-- What a run of the statements and of the blocks of a reachable state takes. -/
 private theorem run_taken (kept : CellKept p ec hs x) (covered : HelpersCovered p hs)
-    (tables : ∀ hf ∈ p.helpers.toList, Table p cert hf (cert.helper hf.labelPrefix)) (fits : bound < 2 ^ 64) :
+    (tables : ∀ hf ∈ p.helpers.toList, Table p cert hf (cert.helper hf.labelPrefix) (cert.loops hf.labelPrefix))
+    (fits : bound < 2 ^ 64) :
     ∀ fuel,
       (∀ ss f fc d saved ir env ir' env', Reach p ec hs x f fc d saved (.stmts ss) ir env →
-        ss.all (stmtOk p) = true → taken ir.mem + stmtsBytes cert ss ≤ bound →
+        ss.all (stmtOk p) = true → Sound p cert ir.vregs ss → taken ir.mem + stmtsBytes cert ss ≤ bound →
         evalIRProgBlocks.evalIRProgStmts p solanaSyscallSem fuel ss ir env = some (ir', env') →
         taken ir'.mem ≤ taken ir.mem + stmtsBytes cert ss) ∧
-      (∀ f need fc d saved bid ir env mem', Table p cert f need →
-        Reach p ec hs x f fc d saved (.block bid) ir env → taken ir.mem + need.getD bid 0 ≤ bound →
+      (∀ f need loops fc d saved bid ir env mem', Table p cert f need loops →
+        Reach p ec hs x f fc d saved (.block bid) ir env → taken ir.mem + needAt loops need bid ir.vregs ≤ bound →
         outMem (evalIRProgBlocks p solanaSyscallSem f fuel bid ir env) = some mem' →
-        taken mem' ≤ taken ir.mem + need.getD bid 0) := by
+        taken mem' ≤ taken ir.mem + needAt loops need bid ir.vregs) := by
   intro fuel
   induction fuel using Nat.strongRecOn with
   | _ fuel ih =>
-    have blocks : ∀ f need fc d saved bid ir env mem', Table p cert f need →
-        Reach p ec hs x f fc d saved (.block bid) ir env → taken ir.mem + need.getD bid 0 ≤ bound →
+    have blocks : ∀ f need loops fc d saved bid ir env mem', Table p cert f need loops →
+        Reach p ec hs x f fc d saved (.block bid) ir env → taken ir.mem + needAt loops need bid ir.vregs ≤ bound →
         outMem (evalIRProgBlocks p solanaSyscallSem f fuel bid ir env) = some mem' →
-        taken mem' ≤ taken ir.mem + need.getD bid 0 := by
-      intro f need fc d saved bid ir env mem' table reach small run
+        taken mem' ≤ taken ir.mem + needAt loops need bid ir.vregs := by
+      intro f need loops fc d saved bid ir env mem' table reach small run
       cases fuel with
       | zero => simp [evalIRProgBlocks, outMem] at run
       | succ n =>
@@ -158,16 +123,16 @@ private theorem run_taken (kept : CellKept p ec hs x) (covered : HelpersCovered 
         split at run
         · cases run
         rename_i ir1 env1 body
-        obtain ⟨ok, fit⟩ := table_block table find
-        unfold blockNeed at fit
+        have finite : needAt loops need bid ir.vregs < 2 ^ 64 := by omega
+        obtain ⟨ok, fit, sound⟩ := table_block table find finite
         have entered := Reach.body reach find
-        have first := stmtsN _ f fc d saved ir env ir1 env1 entered ok (by omega) body
+        have first := stmtsN _ f fc d saved ir env ir1 env1 entered ok sound.sound (by omega) body
         split at run
         · cases run
-          have : taken ir1.mem ≤ taken ir.mem + need.getD bid 0 := by omega
+          have : taken ir1.mem ≤ taken ir.mem + needAt loops need bid ir.vregs := by omega
           exact this
         · cases run
-          have : taken ir1.mem ≤ taken ir.mem + need.getD bid 0 := by omega
+          have : taken ir1.mem ≤ taken ir.mem + needAt loops need bid ir.vregs := by omega
           exact this
         · cases run
         rename_i tgt args jump
@@ -180,25 +145,25 @@ private theorem run_taken (kept : CellKept p ec hs x) (covered : HelpersCovered 
         rename_i arity
         simp only [beq_iff_eq] at arity
         have next := Reach.jump reach find body jump findT arity
-        have le := after_target (need := need) (jump_target jump)
+        have le := table_jump table find finite body jump findT arity
         have same : taken (LowerProofs.bindBlockParams tb.params args ir1).mem = taken ir1.mem := by
           exact congrArg (fun m => taken m) (bindParallelVals_mem _ _)
-        have rest := blocksN f need fc d saved tgt _ env1 mem' table next (by rw [same]; omega) run
+        have rest := blocksN f need loops fc d saved tgt _ env1 mem' table next (by rw [same]; omega) run
         rw [same] at rest
         omega
     have stmts : ∀ ss f fc d saved ir env ir' env', Reach p ec hs x f fc d saved (.stmts ss) ir env →
-        ss.all (stmtOk p) = true → taken ir.mem + stmtsBytes cert ss ≤ bound →
+        ss.all (stmtOk p) = true → Sound p cert ir.vregs ss → taken ir.mem + stmtsBytes cert ss ≤ bound →
         evalIRProgBlocks.evalIRProgStmts p solanaSyscallSem fuel ss ir env = some (ir', env') →
         taken ir'.mem ≤ taken ir.mem + stmtsBytes cert ss := by
       intro ss
       induction ss with
       | nil =>
-        intro f fc d saved ir env ir' env' _ _ _ run
+        intro f fc d saved ir env ir' env' _ _ _ _ run
         rw [evalIRProgStmts_nil] at run
         cases run
         exact Nat.le_add_right _ _
       | cons s ss tail =>
-        intro f fc d saved ir env ir' env' reach ok small run
+        intro f fc d saved ir env ir' env' reach ok sound small run
         rw [List.all_cons, Bool.and_eq_true] at ok
         simp only [stmtsBytes] at small ⊢
         cases s with
@@ -212,7 +177,7 @@ private theorem run_taken (kept : CellKept p ec hs x) (covered : HelpersCovered 
             have at_ : taken (retState ir dst rv mem').mem = taken ir.mem := by
               cases dst
               all_goals exact congrArg UInt64.toNat same
-            have := tail f fc d saved (retState ir dst rv mem') env1 ir' env' next ok.2
+            have := tail f fc d saved (retState ir dst rv mem') env1 ir' env' next ok.2 (sound.syscall rv mem')
               (by rw [at_]; simp only [stmtBytes] at small; omega) (by cases dst <;> exact run)
             rw [at_] at this
             simp only [stmtBytes]
@@ -234,14 +199,9 @@ private theorem run_taken (kept : CellKept p ec hs x) (covered : HelpersCovered 
             obtain ⟨mem, label⟩ := helper_of_find find
             obtain ⟨hc, hcMem, hcName⟩ := covered hf mem
             have inside := Reach.callee reach find arity hcMem hcName
-            have whole : (cert.helper hf.labelPrefix).getD 0 0 = stmtBytes cert (.call dst name args) := by
-              rw [label]
-              rfl
-            have le : (cert.helper hf.labelPrefix).getD 0 0 = cert.whole name := by
-              rw [whole]
-              rfl
+            have le := fun sp rb rd m => table_call (tables hf mem) arity find label sound.atCall sp rb rd m
             simp only [stmtBytes] at small ⊢
-            have callee := blocks hf _ hc (d + 1) _ 0 _ env mem' (tables hf mem) inside
+            have callee := blocks hf _ _ hc (d + 1) _ 0 _ env mem' (tables hf mem) inside
               (by
                 rw [init_taken, le]
                 omega) (congrArg outMem halted)
@@ -255,7 +215,7 @@ private theorem run_taken (kept : CellKept p ec hs x) (covered : HelpersCovered 
                 congrArg (fun m => taken m) (bindParallelVals_mem _ _)
               rw [start, le] at callee
               exact callee
-            have := tail f fc d saved (retState ir dst rv mem') env1 ir' env' next ok.2
+            have := tail f fc d saved (retState ir dst rv mem') env1 ir' env' next ok.2 (sound.call rv mem')
               (by rw [back]; omega) (by cases dst <;> exact run)
             rw [back] at this
             omega
@@ -276,14 +236,9 @@ private theorem run_taken (kept : CellKept p ec hs x) (covered : HelpersCovered 
             obtain ⟨mem, label⟩ := helper_of_find find
             obtain ⟨hc, hcMem, hcName⟩ := covered hf mem
             have inside := Reach.calleeTagWord reach find arity hcMem hcName
-            have whole : (cert.helper hf.labelPrefix).getD 0 0 = stmtBytes cert (.callTagWord t w name args) := by
-              rw [label]
-              rfl
-            have le : (cert.helper hf.labelPrefix).getD 0 0 = cert.whole name := by
-              rw [whole]
-              rfl
+            have le := fun sp rb rd m => table_call (tables hf mem) arity find label sound.atCallTagWord sp rb rd m
             simp only [stmtBytes] at small ⊢
-            have callee := blocks hf _ hc (d + 1) _ 0 _ env mem' (tables hf mem) inside
+            have callee := blocks hf _ _ hc (d + 1) _ 0 _ env mem' (tables hf mem) inside
               (by
                 rw [init_taken, le]
                 omega) (congrArg outMem halted)
@@ -295,19 +250,22 @@ private theorem run_taken (kept : CellKept p ec hs x) (covered : HelpersCovered 
                 congrArg (fun m => taken m) (bindParallelVals_mem _ _)
               rw [start, le] at callee
               exact callee
-            have := tail f fc d saved (((ir.setMem mem').setVReg t a).setVReg w b) env1 ir' env' next ok.2
+            have :=
+                tail f fc d saved (((ir.setMem mem').setVReg t a).setVReg w b) env1 ir' env' next ok.2
+                (sound.callTagWord a b mem')
               (by rw [back]; omega) run
             rw [back] at this
             omega
         | _ =>
           have step : ∀ ir1, evalIRStmt _ ir = some ir1 → _ := fun ir1 h => And.intro
-            (plain_taken (cert := cert) (bound := bound) (kept.1 _ _ _ _ _ _ _ _ _ reach) ok.1 h (by omega) fits) (Reach.plain reach h)
+            (plain_taken (cert := cert) (bound := bound) (kept.1 _ _ _ _ _ _ _ _ _ reach) ok.1 h (by omega) fits)
+            (Reach.plain reach h)
           simp only [evalIRProgBlocks.evalIRProgStmts] at run
           split at run
           · cases run
           rename_i ir1 one
           obtain ⟨le, next⟩ := step ir1 one
-          have := tail f fc d saved ir1 env ir' env' next ok.2 (by omega) run
+          have := tail f fc d saved ir1 env ir' env' next ok.2 (sound.plain one) (by omega) run
           omega
     exact ⟨stmts, blocks⟩
 
@@ -315,10 +273,10 @@ end
 
 /-- The invariant of a run: what is taken so far and what the current function may still take fit. -/
 private def Within (p : Program) (cert : AllocCert) (bound : Nat) (f : Func) (loc : Location) (ir : IRState) : Prop :=
-  ∃ need, Table p cert f need ∧
+  ∃ need loops, Table p cert f need loops ∧
     match loc with
-    | .block bid => taken ir.mem + need.getD bid 0 ≤ bound
-    | .stmts ss => ss.all (stmtOk p) = true ∧ taken ir.mem + stmtsBytes cert ss ≤ bound
+    | .block bid => taken ir.mem + needAt loops need bid ir.vregs ≤ bound
+    | .stmts ss => ss.all (stmtOk p) = true ∧ Sound p cert ir.vregs ss ∧ taken ir.mem + stmtsBytes cert ss ≤ bound
 
 private theorem reach_within {p : Program} {ec : FuncCert} {hs : List FuncCert} {x : Input} {cert : AllocCert}
     {maxDepth : Nat} (checked : verifyAllocCert p maxDepth cert = true)
@@ -332,92 +290,98 @@ private theorem reach_within {p : Program} {ec : FuncCert} {hs : List FuncCert} 
     omega
   induction reach with
   | entry =>
-    refine ⟨cert.entry, entryTable, ?_⟩
+    refine ⟨cert.entry, _, entryTable, ?_⟩
     have none : taken (initFuncIRState p.entry [x.ptr] x.initMem x.initStackSp x.rodataBase p.rodata).mem = 0 :=
       (congrArg (fun m => taken m) (bindParallelVals_mem _ _)).trans (by rw [taken, zero]; rfl)
-    simp only [none]
-    omega
+    simp only [none, Nat.zero_add]
+    exact entryFits _
   | body _ find ih =>
-    obtain ⟨need, table, within⟩ := ih
-    obtain ⟨ok, fit⟩ := table_block table find
-    unfold blockNeed at fit
-    exact ⟨need, table, ok, by simp only at within; omega⟩
+    obtain ⟨need, loops, table, within⟩ := ih
+    simp only at within
+    obtain ⟨ok, fit, sound⟩ :=
+        table_block table find (Nat.lt_of_le_of_lt (Nat.le_trans (Nat.le_add_left _ _) within) fits)
+    exact ⟨need, loops, table, ok, sound.sound, by omega⟩
   | plain reach run ih =>
-    obtain ⟨need, table, ok, small⟩ := ih
+    obtain ⟨need, loops, table, ok, sound, small⟩ := ih
     rw [List.all_cons, Bool.and_eq_true] at ok
     simp only [stmtsBytes] at small
-    have := plain_taken (cert := cert) (bound := room maxDepth) (kept.1 _ _ _ _ _ _ _ _ _ reach) ok.1 run (by omega) fits
-    exact ⟨need, table, ok.2, by omega⟩
+    have :=
+        plain_taken (cert := cert) (bound := room maxDepth) (kept.1 _ _ _ _ _ _ _ _ _ reach) ok.1 run (by omega) fits
+    exact ⟨need, loops, table, ok.2, sound.plain run, by omega⟩
   | syscall reach call ih =>
-    obtain ⟨need, table, ok, small⟩ := ih
+    obtain ⟨need, loops, table, ok, sound, small⟩ := ih
     rw [List.all_cons, Bool.and_eq_true] at ok
     simp only [stmtsBytes] at small
     have same := kept.2 _ _ _ _ _ _ _ _ _ _ _ _ _ reach call
-    refine ⟨need, table, ok.2, ?_⟩
+    refine ⟨need, loops, table, ok.2, sound.syscall _ _, ?_⟩
     have : ∀ (dst : Option VReg) (ir : IRState) rv mem', taken (retState ir dst rv mem').mem = taken mem' :=
       fun dst _ _ _ => by cases dst <;> rfl
     rw [this, show taken _ = taken _ from congrArg UInt64.toNat same]
     omega
-  | callee _ find _ _ _ ih =>
-    obtain ⟨_, _, _, small⟩ := ih
+  | callee _ find arity _ _ ih =>
+    obtain ⟨_, _, _, _, sound, small⟩ := ih
     simp only [stmtsBytes, stmtBytes] at small
     obtain ⟨mem, label⟩ := helper_of_find find
-    refine ⟨cert.helper _, tables _ mem, ?_⟩
-    rw [init_taken, label]
+    refine ⟨cert.helper _, _, tables _ mem, ?_⟩
+    simp only [init_taken]
+    rw [table_call (tables _ mem) arity find label sound.atCall]
     exact Nat.le_trans (Nat.add_le_add_left (Nat.le_add_right _ _) _) small
   | resume reach find arity halted ih =>
-    obtain ⟨need, table, ok, small⟩ := ih
+    obtain ⟨need, loops, table, ok, sound, small⟩ := ih
     rw [List.all_cons, Bool.and_eq_true] at ok
     simp only [stmtsBytes, stmtBytes] at small
     obtain ⟨mem, label⟩ := helper_of_find find
     obtain ⟨hc, hcMem, hcName⟩ := covered _ mem
     have inside := Reach.callee reach find arity hcMem hcName
-    refine ⟨need, table, ok.2, ?_⟩
+    refine ⟨need, loops, table, ok.2, sound.call _ _, ?_⟩
     have enough : ∀ n, n = cert.whole _ → taken _ + n ≤ room maxDepth := fun _ h =>
       h ▸ Nat.le_trans (Nat.add_le_add_left (Nat.le_add_right _ _) _) small
-    have mine := (run_taken (bound := room maxDepth) kept covered tables fits _).2 _ _ _ _ _ _ _ _ _
-      (tables _ mem) inside (by rw [init_taken]; exact enough _ (congrArg cert.whole label)) (congrArg outMem halted)
-    rw [init_taken, label] at mine
+    have mine := (run_taken (bound := room maxDepth) kept covered tables fits _).2 _ _ _ _ _ _ _ _ _ _
+      (tables _ mem) inside
+      (by rw [init_taken]; exact enough _ (table_call (tables _ mem) arity find label sound.atCall _ _ _ _))
+      (congrArg outMem halted)
+    rw [init_taken, table_call (tables _ mem) arity find label sound.atCall _ _ _ _] at mine
     have back : ∀ (dst : Option VReg) (ir : IRState) rv mem', taken (retState ir dst rv mem').mem = taken mem' :=
       fun dst _ _ _ => by cases dst <;> rfl
     rw [back]
-    unfold AllocCert.whole at small
     omega
-  | calleeTagWord _ find _ _ _ ih =>
-    obtain ⟨_, _, _, small⟩ := ih
+  | calleeTagWord _ find arity _ _ ih =>
+    obtain ⟨_, _, _, _, sound, small⟩ := ih
     simp only [stmtsBytes, stmtBytes] at small
     obtain ⟨mem, label⟩ := helper_of_find find
-    refine ⟨cert.helper _, tables _ mem, ?_⟩
-    rw [init_taken, label]
+    refine ⟨cert.helper _, _, tables _ mem, ?_⟩
+    simp only [init_taken]
+    rw [table_call (tables _ mem) arity find label sound.atCallTagWord]
     exact Nat.le_trans (Nat.add_le_add_left (Nat.le_add_right _ _) _) small
   | resumeTagWord reach find arity halted ih =>
-    obtain ⟨need, table, ok, small⟩ := ih
+    obtain ⟨need, loops, table, ok, sound, small⟩ := ih
     rw [List.all_cons, Bool.and_eq_true] at ok
     simp only [stmtsBytes, stmtBytes] at small
     obtain ⟨mem, label⟩ := helper_of_find find
     obtain ⟨hc, hcMem, hcName⟩ := covered _ mem
     have inside := Reach.calleeTagWord reach find arity hcMem hcName
-    refine ⟨need, table, ok.2, ?_⟩
+    refine ⟨need, loops, table, ok.2, sound.callTagWord _ _ _, ?_⟩
     have enough : ∀ n, n = cert.whole _ → taken _ + n ≤ room maxDepth := fun _ h =>
       h ▸ Nat.le_trans (Nat.add_le_add_left (Nat.le_add_right _ _) _) small
-    have mine := (run_taken (bound := room maxDepth) kept covered tables fits _).2 _ _ _ _ _ _ _ _ _
-      (tables _ mem) inside (by rw [init_taken]; exact enough _ (congrArg cert.whole label)) (congrArg outMem halted)
-    rw [init_taken, label] at mine
+    have mine := (run_taken (bound := room maxDepth) kept covered tables fits _).2 _ _ _ _ _ _ _ _ _ _
+      (tables _ mem) inside
+      (by rw [init_taken]; exact enough _ (table_call (tables _ mem) arity find label sound.atCallTagWord _ _ _ _))
+      (congrArg outMem halted)
+    rw [init_taken, table_call (tables _ mem) arity find label sound.atCallTagWord _ _ _ _] at mine
     have back : ∀ (ir : IRState) (t w : VReg) (a b : UInt64) (mem' : UInt64 → UInt8),
         taken (((ir.setMem mem').setVReg t a).setVReg w b).mem = taken mem' := fun _ _ _ _ _ _ => rfl
     rw [back]
-    unfold AllocCert.whole at small
     omega
   | jump reach find body jump findT arity ih =>
-    obtain ⟨need, table, within⟩ := ih
-    obtain ⟨ok, fit⟩ := table_block table find
-    unfold blockNeed at fit
+    obtain ⟨need, loops, table, within⟩ := ih
     simp only at within
+    have finite := Nat.lt_of_le_of_lt (Nat.le_trans (Nat.le_add_left _ _) within) fits
+    obtain ⟨ok, fit, sound⟩ := table_block table find finite
     have first := (run_taken (bound := room maxDepth) kept covered tables fits _).1 _ _ _ _ _ _ _ _ _
-      (Reach.body reach find) ok (by omega) body
-    have le := after_target (need := need) (jump_target jump)
-    refine ⟨need, table, ?_⟩
-    rw [bound_taken]
+      (Reach.body reach find) ok sound.sound (by omega) body
+    have le := table_jump table find finite body jump findT arity
+    refine ⟨need, loops, table, ?_⟩
+    simp only [bound_taken]
     omega
 
 /-- **The bound** (lean-svm#173). A program that passes `checkAllocBound` never takes the count down into the frames:
@@ -433,10 +397,10 @@ theorem alloc_stays_above_frames {p : Program} {ec : FuncCert} {hs : List FuncCe
   refine ⟨reach_depth_bound frames reach, ?_⟩
   obtain ⟨top, _⟩ := verify_parts checked
   have small : taken ir.mem ≤ room layout.maxDepth := by
-    obtain ⟨need, _, within⟩ := reach_within checked zero covered kept reach
+    obtain ⟨need, _, _, within⟩ := reach_within checked zero covered kept reach
     cases loc with
     | block bid => exact Nat.le_trans (Nat.le_add_right _ _) within
-    | stmts ss => exact Nat.le_trans (Nat.le_add_right _ _) within.2
+    | stmts ss => exact Nat.le_trans (Nat.le_add_right _ _) within.2.2
   have cell : stackCell.toNat = 0x20003FFF8 := by decide
   have frames : frameTop layout.maxDepth ≤ floorTop layout.maxDepth :=
     Nat.add_le_add_left (Nat.mul_le_mul_left _ (Nat.add_le_add_right (Nat.le_max_left _ _) _)) _

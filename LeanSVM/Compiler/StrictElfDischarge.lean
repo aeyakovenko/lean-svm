@@ -847,7 +847,7 @@ def evilMatcherSpillCert : SpillProgCert :=
   ⟨0x200000000,
     { blocks := [(0, { entries := [(0, .inputPtr 0 0)] })],
       summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .unknown, [], [], false, false, .unknown, .unknown⟩ },
-    [], false, none, ⟨#[], []⟩⟩
+    [], false, none, ⟨#[], [], [], []⟩⟩
 
 theorem evilMatcher_rejected_legacy :
     checkSpillProg { evilMatcherSpillCert with frameLo := 0x300000000 } evilMatcherProg = false := by

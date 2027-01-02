@@ -181,6 +181,8 @@ passes "$loop" "$loop.searchEntry" certifiedElf_so
 passes "$loop" "$loop.pairsEntry" certifiedElf_so
 passes "$loop" "$loop.seekEntry" certifiedElf_so
 passes "$loop" "$loop.manyWaysEntry" certifiedElf_so
+# A buffer taken on every turn of a loop, at most sixteen times (lean-svm#258).
+passes "$loop" "$loop.reportsEntry" certifiedElf_so
 refused "$loop" "$loop.seekZeroEntry" "FAIL .*which it fails with, is 0"
 # Types of arguments and results, arithmetic, then loads, stores, `Bool` operations, logs and hashes.
 arith=LeanSVM.Verify.MeaningArithTest
