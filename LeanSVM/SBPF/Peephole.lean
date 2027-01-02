@@ -60,6 +60,11 @@ def overwritesRegWithoutReading (r : Reg) : Insn → Bool
   | .ldx _ d base _ => d == r && base != r
   | _ => false
 
+/-- Does `insn` define the label `name` or go to it? -/
+private def namesLabel (name : String) : Insn → Bool
+  | .label l | .ja l | .jccReg _ _ _ l | .jccImm _ _ _ l | .callLocal l => l == name
+  | _ => false
+
 /-- Single pass of peephole optimizations on a symbolic sBPF instruction stream. -/
 private def peepholePass (insns : Array Insn) : Array Insn × Bool := Id.run do
   -- Pre-scan labels that immediately point to `.exit` (for jump-to-exit forwarding)
@@ -125,11 +130,12 @@ private def peepholePass (insns : Array Insn) : Array Insn × Bool := Id.run do
         match shrunk, nxt, nxt2 with
         -- Zero-overhead fallible call check:
         -- `mov64 rK, r0; jne rK, 0, L; <overwrites rK>` (where `L: mov64 r0, rK; exit`)
-        -- -> `jne r0, 0, L__r0; <overwrites rK>` (eliminates hot-path `mov64 r1, r0`)
+        -- -> `jne r0, 0, L__r0; <overwrites rK>` (eliminates hot-path `mov64 r1, r0`).
+        -- Not when the program has a label `L__r0` already. The compiler never makes one.
         | .alu64Reg .mov k r0, .jccImm .ne k2 0 tgt, _ =>
           if !hasCallLocal && r0 == Reg.r0 && k == k2 && k != Reg.r0 && overwritesRegWithoutReading k nxt2 then
-            if lookupMovExit tgt == some k then
-              let r0Lbl := tgt ++ "__r0"
+            let r0Lbl := tgt ++ "__r0"
+            if lookupMovExit tgt == some k && !insns.any (namesLabel r0Lbl) then
               if !needR0ExitLabels.contains tgt then
                 needR0ExitLabels := tgt :: needR0ExitLabels
               out := out.push (.jccImm .ne Reg.r0 0 r0Lbl)
@@ -462,5 +468,21 @@ def peepholeOptimize (insns : Array Insn) : Array Insn := Id.run do
     cur := next2
     if !c1 && !c2 then break
   return cur
+
+/-- A check of a result in `r1`, whose error path starts at `fail`. -/
+private def checkedCall (fail : String) (rest : Array Insn) : Array Insn :=
+  #[.alu64Reg .mov .r1 .r0, .jccImm .ne .r1 0 fail, .alu64Imm .mov .r1 7, .exit,
+    .label fail, .alu64Reg .mov .r0 .r1, .exit] ++ rest
+
+theorem witness_peephole_r0_label :
+    peepholeOptimize (checkedCall "fail" #[]) ==
+      #[.jccImm .ne .r0 0 "fail__r0", .alu64Imm .mov .r1 7, .exit, .label "fail__r0", .exit] := by
+  decide +kernel
+
+/-- With `fail__r0` taken, the check stays as it is. -/
+theorem witness_peephole_r0_label_taken :
+    let p := checkedCall "fail" #[.label "fail__r0", .alu64Imm .mov .r0 9, .ja "fail__r0"]
+    peepholeOptimize p == p := by
+  decide +kernel
 
 end LeanSVM.SBPF
