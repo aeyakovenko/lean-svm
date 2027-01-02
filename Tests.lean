@@ -24,6 +24,7 @@ import LeanSVM.Verify.MeaningHelperTest
 import LeanSVM.Verify.MeaningJoinTest
 import LeanSVM.Verify.MeaningLoopTest
 import LeanSVM.Verify.MeaningMemTest
+import LeanSVM.Verify.MeaningOrderTest
 import LeanSVM.Verify.MeaningRefusalTest
 import LeanSVM.Verify.RootReturnTest
 import LeanSVM.Verify.DslPassedTest

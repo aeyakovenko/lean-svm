@@ -1,5 +1,6 @@
 import LeanSVM.Compiler.FrontendDischarge
 import LeanSVM.Compiler.MeaningSdk
+import LeanSVM.Compiler.MeaningOrder
 import LeanSVM.Verify.DslEvent
 
 /-!
@@ -746,6 +747,14 @@ def closeByNumbers (g : MVarId) (new : Option FVarId := none) : SameM Bool := g.
         let here ← mkEqMP (← rewritten yesType) yes
         return mkApp no (← mkEqMPR (← rewritten denied) here)) then return true
   return false
+
+/-- Closes `g` if the order of words that the hypotheses state cannot be, see `orderWrong?`. -/
+def closeByOrder (g : MVarId) (new : Option FVarId := none) : SameM Bool := g.withContext do
+  let some wrong ← orderWrong? new | return false
+  check wrong
+  learn wrong
+  g.assign (← mkFalseElim (← g.getType) wrong)
+  return true
 
 /-- What is left of the limit that holds here, if there is one. -/
 def heartbeatsLeft : SameM (Option Nat) := do
@@ -2937,7 +2946,7 @@ partial def same (g : MVarId) (asWritten := false) : SameM Unit := g.withContext
       let r' ← settle known r
       let m ← mkFreshExprSyntheticOpaqueMVar (← mkEq l r)
       -- Every split has to take an `if` away.
-      unless ← closeByNumbers m.mvarId! h.fvarId! do
+      unless (← closeByNumbers m.mvarId! h.fvarId!) || (← closeByOrder m.mvarId! h.fvarId!) do
         if l'.expr == l && r'.expr == r then closeOrFail m.mvarId! else same (← change m.mvarId! l' r')
       mkLambdaFVars #[h] m
     let h1 ← branch true
@@ -3313,7 +3322,7 @@ partial def decideBy (c inst : Expr) (g : MVarId) : SameM Unit := g.withContext 
     withLocalDeclD `hc (if positive then c else mkNot c) fun h => do
       let facts := #[← factOf c h positive]
       let m ← mkFreshExprSyntheticOpaqueMVar (← mkEq l r)
-      unless ← closeByNumbers m.mvarId! h.fvarId! do
+      unless (← closeByNumbers m.mvarId! h.fvarId!) || (← closeByOrder m.mvarId! h.fvarId!) do
         walk (← change m.mvarId! (← takeBranches facts l) (← takeFirst facts r))
       mkLambdaFVars #[h] m
   let h1 ← branch true
@@ -6137,7 +6146,7 @@ elab_rules : tactic
           modifyThe Meta.State fun s => { s with cache := {} }
           let g ← Same.heldOnce (← Same.withVariables g)
           g.withContext do
-            if ← Same.closeByNumbers g then return
+            if (← Same.closeByNumbers g) || (← Same.closeByOrder g) then return
             let (l, r) ← Same.sides g
             Same.walk (← Same.change g (← Same.unfoldCalled d l) { expr := r }))
         fun e => throwError "svm_same: in the proof of {n}: {e.toMessageData}"
