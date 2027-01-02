@@ -42,6 +42,39 @@ def differenceEntry (input : Ptr) : SolanaM Unit := do
   let n ← rawLoadU64 input
   StepLoop.steps (fun i => mark input (i - n + 3) ((n - 5) + i)) 0 4
 
+/-! The compiler computes `i + 1`, and the `1` of it, once for the call in the body and the step of the counter
+(lean-svm#340). -/
+
+def plusOne (input : Ptr) : SolanaM Unit :=
+  StepLoop.steps (fun i => mark input (i + 1) i) 0 4
+
+def minusOne (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 input
+  StepLoop.steps (fun i => mark input (n - 1) i) 0 4
+
+/-- Only the `1`. -/
+def oneAlone (input : Ptr) : SolanaM Unit :=
+  StepLoop.steps (fun i => mark input 1 i) 0 4
+
+/-- The next counter twice. -/
+def plusTwice (input : Ptr) : SolanaM Unit :=
+  StepLoop.steps (fun i => mark input (i + 1) (i + 1)) 0 4
+
+/-- Three arguments that share the `1`. -/
+def sharedArgs (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 input
+  StepLoop.steps (fun i => mark (input + 1) (i + 1) (n - 1)) 0 n
+
+@[inline, dsl_unroll] def markedNext : Loop 1 UInt64 where
+  table := 0
+  count := fun _ => 4
+  step := fun _ _ _ done => .ok done
+  body := fun _ record base i => mark record base (i + 1)
+
+/-- The loop of a handler. -/
+def handlerPlusOne (input : Ptr) : SolanaM Unit :=
+  dsl_entry (withLoop note markedNext) (pure 0 : SolanaM UInt64) Err.invalidAccountData input
+
 /-- A product: refused. -/
 def productEntry (input : Ptr) : SolanaM Unit := do
   let n ← rawLoadU64 input
