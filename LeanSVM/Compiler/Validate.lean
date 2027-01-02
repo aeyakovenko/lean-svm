@@ -651,6 +651,15 @@ def computeLivenessCert (f : Func) (blocks : Array Block) :
       for a in args do out0 := out0.insert a
     liveOut := liveOut.insert blk.id out0
 
+  -- A block is visited again only after the `liveIn` of a successor has grown: otherwise a visit inserts nothing,
+  -- so the sets are built by the same insertions, and listed in the same order, as with a visit in every round.
+  let mut preds : Std.HashMap BlockId (Array BlockId) := {}
+  let mut dirty : Std.HashSet BlockId := {}
+  for blk in blocks do
+    dirty := dirty.insert blk.id
+    for (succ, _) in blk.term.edges do
+      preds := preds.insert succ ((preds.getD succ #[]).push blk.id)
+
   let mut changed := true
   while changed do
     changed := false
@@ -658,27 +667,32 @@ def computeLivenessCert (f : Func) (blocks : Array Block) :
     while bi > 0 do
       bi := bi - 1
       let blk := blocks[bi]!
-      let mut outSet := liveOut.getD blk.id {}
-      for (s, args) in blk.term.edges do
-        let sIn := liveIn.getD s {}
-        let sPs := blkParams.getD s {}
-        for v in sIn.toList do
-          if !sPs.contains v && !outSet.contains v then
-            outSet := outSet.insert v
-            changed := true
-        for a in args do
-          if !outSet.contains a then
-            outSet := outSet.insert a
-            changed := true
-      liveOut := liveOut.insert blk.id outSet
+      if dirty.contains blk.id then
+        dirty := dirty.erase blk.id
+        let mut outSet := liveOut.getD blk.id {}
+        for (s, args) in blk.term.edges do
+          let sIn := liveIn.getD s {}
+          let sPs := blkParams.getD s {}
+          for v in sIn.toList do
+            if !sPs.contains v && !outSet.contains v then
+              outSet := outSet.insert v
+              changed := true
+          for a in args do
+            if !outSet.contains a then
+              outSet := outSet.insert a
+              changed := true
+        liveOut := liveOut.insert blk.id outSet
 
-      let mut inSet := liveIn.getD blk.id {}
-      let bDef := blkDef.getD blk.id {}
-      for v in outSet.toList do
-        if !bDef.contains v && !inSet.contains v then
-          inSet := inSet.insert v
-          changed := true
-      liveIn := liveIn.insert blk.id inSet
+        let mut inSet := liveIn.getD blk.id {}
+        let bDef := blkDef.getD blk.id {}
+        for v in outSet.toList do
+          if !bDef.contains v && !inSet.contains v then
+            inSet := inSet.insert v
+            changed := true
+        if inSet.size > (liveIn.getD blk.id {}).size then
+          for pred in preds.getD blk.id #[] do
+            dirty := dirty.insert pred
+        liveIn := liveIn.insert blk.id inSet
 
   let inCert := blocks.toList.map fun blk => (blk.id, (liveIn.getD blk.id {}).toList)
   let outCert := blocks.toList.map fun blk => (blk.id, (liveOut.getD blk.id {}).toList)
