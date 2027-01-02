@@ -33,6 +33,14 @@ def log64Entry (input : Ptr) : SolanaM Unit := do
   log64 1 n 0 0 0
   rawStoreU64 (input + 104) n
 
+/-- A store, the compute-unit log and a store. -/
+def logComputeUnitsEntry (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 input
+  SolanaM.require (n != 0) 1
+  rawStoreU64 (input + 96) n
+  sysLogComputeUnits
+  rawStoreU64 (input + 104) n
+
 /-- Hashes one 8-byte slice. The descriptor `(input + 96, 8)` is written into account memory
     first, so both it and the bytes it names are in account memory for every input. -/
 def sha256Entry (input : Ptr) : SolanaM Unit := do

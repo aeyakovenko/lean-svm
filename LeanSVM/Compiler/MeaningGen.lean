@@ -685,6 +685,12 @@ private def storeWidth (fn : Lean.Name) : Option Nat :=
   [(`LeanSVM.rawStoreU8, 8), (`LeanSVM.rawStoreU16, 16), (`LeanSVM.rawStoreU32, 32),
     (`LeanSVM.rawStoreU64, 64)].lookup fn
 
+/-- The syscalls that give no value: the source action, and the fact that the syscall does the same. -/
+private def tells : List (String × String × String) :=
+  [("sol_log_64_", "sysLog64", "tells_log64"),
+   ("sol_log_compute_units_", "sysLogComputeUnits", "tells_logComputeUnits"),
+   ("sol_set_return_data", "sysSetReturnData", "tells_setReturnData")]
+
 mutual
 
 /-- The function term of `code`, and the script proving that `code` computes it. `parent` is the
@@ -702,26 +708,25 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     step parent path env v (.narrow 32 s!"({n} : _root_.UInt32)") "node_lit" b
   | .letBind v (.ctor 0 []) b => step parent path env v .unit "node_ctor _root_.rfl" b
   | .letBind v (.ctor 1 []) b => step parent path env v (.record 1 [] none) "node_ctor _root_.rfl" b
-  | .letBind v (.externCall "sol_log_64_" [.var a, .var b, .var c, .var d, .var e])
-      (.letBind v' (.ctor 0 [.erased, .erased]) (.ret r)) => do
-    unless v' == v && r == v do fail "a log whose result is used"
-    let xs ← [a, b, c, d, e].mapM (word env)
-    endsWith ".erased" s!"{svm}sysLog64 {" ".intercalate (xs.map (·.1))}"
-      s!"{lib}node_log {argList (xs.map (·.2))}"
-  | .letBind v (.externCall "sol_log_64_" [.var a, .var b, .var c, .var d, .var e])
-      (.letBind v' (.ctor 0 [.erased, .erased]) (.cases s ((0, [x, y], k) :: _) none)) => do
-    unless v' == v && s == v do fail "a log in another shape"
-    let xs ← [a, b, c, d, e].mapM (word env)
-    let env' := (y, local' .erased) :: (x, local' .erased) :: env
-    let (t, q) ← enter parent (path ++ [0, 0, 1]) env' k
-    pure (s!"{svm}sysLog64 {" ".intercalate (xs.map (·.1))} >>= fun _u{x} =>\n{t}",
-      (s!"refine {lib}node_logThen {argList (xs.map (·.2))} (fun _ => ?_)") :: q)
-  | .letBind v (.externCall "sol_set_return_data" [.var a, .var b])
-      (.letBind v' (.ctor 0 [.erased, .erased]) (.ret r)) => do
-    unless v' == v && r == v do fail "return data set before the end"
-    let xs ← [a, b].mapM (word env)
-    endsWith ".erased" s!"{svm}sysSetReturnData {" ".intercalate (xs.map (·.1))}"
-      s!"{lib}node_returnData {argList (xs.map (·.2))}"
+  | .letBind v (.externCall sym args) (.letBind v' (.ctor 0 [.erased, .erased]) rest) => do
+    let some (act, rule) := tells.lookup sym | fail s!"the syscall {sym}"
+    let some vars := args.mapM (fun a => match a with | .var p => some p | _ => none)
+      | fail s!"{sym} with an erased argument"
+    let xs ← vars.mapM (word env)
+    let app := " ".intercalate (s!"{svm}{act}" :: xs.map (·.1))
+    match rest with
+    | .ret r =>
+      unless v' == v && r == v do fail s!"{sym} with a result that is used"
+      endsWith ".erased" app s!"{lib}node_tell {lib}{rule} {argList (xs.map (·.2))}"
+    | .cases s ((0, [x, y], k) :: _) none =>
+      -- The witness for the pointers of this call asks for the end of the program.
+      if sym == "sol_set_return_data" then fail "return data set before the end"
+      unless v' == v && s == v do fail s!"{sym} in another shape"
+      let env' := (y, local' .erased) :: (x, local' .erased) :: env
+      let (t, q) ← enter parent (path ++ [0, 0, 1]) env' k
+      pure (s!"{app} >>= fun _u{x} =>\n{t}",
+        (s!"refine {lib}node_tellThen {lib}{rule} {argList (xs.map (·.2))} (fun _ => ?_)") :: q)
+    | _ => fail s!"{sym} in another shape"
   | .letBind v (.externCall "sol_invoke_signed_c" [.var a1, .var a2, .var a3, .var a4, .var a5])
       (.letBind v' (.ctor 0 [.var r, .erased]) (.cases s ((0, [x, y], b) :: _) none)) => do
     unless v' == v && r == v && s == v do fail "a call in another shape"
