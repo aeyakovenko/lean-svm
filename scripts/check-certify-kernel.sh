@@ -7,7 +7,8 @@
 #      Programs without `.rodata` get `CertifiedElf`, the rest `ChainRefines`.
 #      `--write-only` proves nothing and says so; `--written` proves its modules, and refuses a changed or added file.
 #   2. Programs outside the supported class are refused.
-#      `returnDataEntry` (`sol_set_return_data`), `log64Entry` (`sol_log_64_`), `sha256Entry`, `sha256PairEntry` (two slices)
+#      `returnDataEntry` (`sol_set_return_data`), `log64Entry` (`sol_log_64_`), `logUnitsEntry`
+#      (`sol_log_compute_units_`), `sha256Entry`, `sha256PairEntry` (two slices)
 #      and `clockSlotAndTsEntry` (`sol_get_clock_sysvar` into a stack buffer) pass with no premise, as does
 #      `clockHelperEntry`, which reads `Clock` in a helper.
 #      `branches16Entry` (864 bytes) passes at Lean's default recursion depth.
@@ -153,6 +154,7 @@ passes "$sys" "$sys.returnDataEntry" certifiedElf_so
 passes "$sys" "$sys.sha256Entry" certifiedElf_so
 passes "$sys" "$sys.sha256PairEntry" certifiedElf_so
 passes "$sys" "$sys.log64Entry" certifiedElf_so
+passes "$sys" "$sys.logUnitsEntry" certifiedElf_so
 # A syscall that can be refused, on one side of a branch.
 passes "$sys" "$sys.refusingReturnDataEntry" certifiedElf_so
 passes "$sys" "$sys.clockSlotAndTsEntry" certifiedElf_so

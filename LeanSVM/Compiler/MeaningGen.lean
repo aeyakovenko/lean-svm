@@ -993,6 +993,27 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
   | .letBind v (.ctor tag args) b => build parent path env v tag args b
   | .letBind _ (.externCall "sol_set_return_data" _) _ =>
     fail "return data set before the end (the syscall witness, not the read-back, refuses such a program first)"
+  | .letBind v (.externCall sym args) (.letBind v' (.ctor 0 [.erased, .erased]) rest) => do
+    -- A syscall without an answer.
+    let some (act, name) := [("sol_log_compute_units_", "sysLogComputeUnits", "logUnits")].lookup sym
+      | fail s!"the syscall {sym}"
+    let some vars := args.mapM (fun a => match a with | .var p => some p | _ => none)
+      | fail s!"{sym} with an erased argument"
+    let xs ← vars.mapM (word env)
+    let any := String.join (List.replicate xs.length " _")
+    let term := s!"{svm}{act}" ++ String.join (xs.map (s!" {·.1}"))
+    let rule (shape : String) :=
+      s!"{lib}{shape} _root_.rfl ({lib}{name}_refusal{any}) ({lib}{name}_call{any}) {argList (xs.map (·.2))}"
+    match rest with
+    | .ret r =>
+      unless v' == v && r == v do fail s!"{sym} in another shape"
+      endsWith ".erased" term (rule "node_unit")
+    | .cases s ((0, [x, y], k) :: _) none =>
+      unless v' == v && s == v do fail s!"{sym} in another shape"
+      let env' := (y, local' .erased) :: (x, local' .erased) :: env
+      let (t, q) ← enter parent (path ++ [0, 0, 1]) env' k
+      pure (s!"{term} >>= fun _u{x} =>\n{t}", s!"refine {rule "node_unitThen"} (fun _ => ?_)" :: q)
+    | _ => fail s!"{sym} in another shape"
   | .letBind _ (.externCall sym _) _ => fail s!"the syscall {sym}"
   | .letBind .. => fail "a literal or projection"
   | .cases s [(0, [], b0), (1, [], b1)] none => do
