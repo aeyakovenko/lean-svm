@@ -5814,6 +5814,55 @@ def apartAll {α : Type} [Inhabited α] (threads : Nat) (work : Array (Array MVa
 def proveAll (prove : Name → MVarId → SameM Unit) (threads : Nat) (drain : Bool) (work : Array Work) : SameM Unit := do
   discard <| apartAll threads (work.map fun w => (#[w.2.1], proveOne prove drain w))
 
+/-- Makes a theorem of each of `lemmas`, pairs of the goal that gets the theorem and its proof, as `mkAuxTheorem` does.
+A proof uses only theorems of lemmas that stand before it here. A lemma is a level above the highest of those that it
+uses. The levels are done in turn: the closures of one level are made on `threads` threads, and then its theorems are
+added one by one in the order of the list. So the theorems are the same for every number of threads. -/
+def closeLemmas (threads : Nat) (premise : Option (FVarId × Expr)) (lemmas : Array (MVarId × MVarId)) : MetaM Unit := do
+  let mut place : Std.HashMap MVarId Nat := {}
+  let mut levels : Array (Array (MVarId × MVarId)) := #[]
+  for (used, proved) in lemmas do
+    let uses ← used.withContext <| getMVars (mkMVar proved)
+    let level := uses.foldl (init := 0) fun k m => max k ((place[m]?.map (· + 1)).getD 0)
+    place := place.insert used level
+    if level == levels.size then levels := levels.push #[]
+    levels := levels.modify level (·.push (used, proved))
+  let cancel := (← readThe Core.Context).cancelTk?
+  for level in levels do
+    for k in [0:(level.size + batchSize - 1) / batchSize] do
+      let batch := level.extract (k * batchSize) ((k + 1) * batchSize)
+      let metaContext ← readThe Meta.Context
+      let metaState ← getThe Meta.State
+      let actions ← batch.mapM fun (used, proved) => do
+        let close : MetaM Closure.MkValueTypeClosureResult := used.withContext do
+          let mut lctx ← getLCtx
+          if let some (h, type) := premise then lctx := lctx.mkLocalDecl h `h type
+          withLCtx lctx (← getLocalInstances) do
+            let proof ← instantiateMVars (mkMVar proved)
+            Closure.mkValueTypeClosure (← used.getType) proof false
+        Core.wrapAsync (fun (_ : Unit) => withCurrHeartbeats <| close.run' metaContext metaState) cancel
+      let next ← IO.mkRef 0
+      let results ← IO.mkRef (Array.replicate batch.size (none : Option (Except Exception _)))
+      let worker : BaseIO Unit := do
+        for _ in [0:batch.size] do
+          let i ← next.modifyGet fun i => (i, i + 1)
+          let some act := actions[i]? | break
+          let r ← (act ()).toBaseIO
+          results.modify (·.set! i (some r))
+      let tasks ← (Array.range (min (max 1 threads) batch.size)).mapM fun _ =>
+        BaseIO.asTask worker Task.Priority.dedicated
+      for task in tasks do
+        IO.wait task
+      for (used, _) in batch, result in ← results.get do
+        let r ← match result with
+          | some (.ok r) => pure r
+          | some (.error e) => throw e
+          | none => throwError "svm_same: no closure was made for a lemma"
+        if r.exprArgs.any fun a => a.isMVar && place.contains a.mvarId! then
+          throwError "svm_same: a lemma is closed before the theorem of one that it uses is made"
+        let name ← withCurrHeartbeats <| used.withContext <| mkAuxLemma r.levelParams.toList r.type r.value
+        used.assign (mkAppN (mkConst name r.levelArgs.toList) r.exprArgs)
+
 /-- Without those jumps that what has been learned by now refutes: a statement of a batch does not know what its
 neighbours have found. -/
 def reachable (jumps : Array Jump) : SameM (Array Jump) :=
@@ -6087,13 +6136,7 @@ elab_rules : tactic
       let premise ← match segment with
         | some part => part.premise
         | none => pure none
-      for (used, proved) in (← get).lemmas.reverse do
-        withCurrHeartbeats <| used.withContext do
-          let mut lctx ← getLCtx
-          if let some (h, type) := premise then lctx := lctx.mkLocalDecl h `h type
-          withLCtx lctx (← getLocalInstances) do
-            let proof ← instantiateMVars (mkMVar proved)
-            used.assign (← mkAuxTheorem (← used.getType) proof)
+      Same.closeLemmas threads premise (← get).lemmas.reverse
       if let some part := segment then part.close
     replaceMainGoal []
     let tests ← IO.mkRef {}
