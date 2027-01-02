@@ -12,6 +12,8 @@ open LeanSVM LeanSVM.Verify LinkedCpiAuto CpiInvokeAuto CpiChainStepAuto CalleeL
 open ConstructiveTokenOpsAuto TxCommitFrame TxCommitAuto AccountFrameAuto
 
 /-! ### 1. Opcode contracts -/
+/-- `executeChainTxnWithCpi` with linked programs. It runs none of the checks that Solana makes at the end of an
+instruction. -/
 def executeChainTxnWithLinkedCpi (c : Chain) (progId : Pubkey) (prog : SvmProgram) (ms : List TxAccMeta)
     (sg : List Pubkey) (ix : ByteArray) (hCpi : VerifyCpiHandler) (linked : List (List UInt8)) : Chain :=
   match prog ACC_MEM_LO (serializeTxWithLinkedCpi c ms sg ix progId hCpi linked) with

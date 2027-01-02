@@ -4,6 +4,7 @@
   `AgaveExternalIxStep`: what an instruction of another program may do.
 -/
 import LeanSVM.Verify.ChainExt
+import LeanSVM.Verify.EndAccepted
 import LeanSVM.Verify.TokenRule
 
 namespace LeanSVM.Verify
@@ -318,7 +319,8 @@ structure AgaveExternalIxStep (extProgId : Pubkey) (isOffCurve : IsOffCurvePda)
 /-! ### 4. Atomic execution of a transaction of several instructions -/
 
 /-- Execute one compiled instruction `ix` of `msg` on `c` inside a transaction (`none`
-    on failure). Writable accounts are written back with `commitIx`. As in Agave's `TransactionContext`, accounts with
+    on failure, and if the program changed an owner or a length as Solana does not allow: `EndAccepted`). Writable
+    accounts are written back with `commitIx`. As in Agave's `TransactionContext`, accounts with
     0 lamports are not removed here but once at the end, by `execMultiIxTx` with `reapZeroLamportAccounts`. -/
 def execCompiledIx (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit)
     (hCpi : VerifyCpiHandler)
@@ -329,10 +331,21 @@ def execCompiledIx (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit)
   let signers := msgSigners msg
   if pid == progId then
     match entrypoint ACC_MEM_LO (serializeTxWithCpi c metas signers ix.data progId hCpi) with
-    | .ok () sPost => some (commitIx c metas signers sPost)
+    | .ok () sPost => if EndAccepted c metas signers progId sPost then some (commitIx c metas signers sPost) else none
     | .err _ _     => none
   else
     extExec pid c metas signers ix.data
+
+/-- An instruction of the program itself that succeeds, with changes that Solana accepts, is written back. -/
+theorem execCompiledIx_of_ok {progId : Pubkey} {entrypoint : Ptr → SolanaM Unit} {hCpi : VerifyCpiHandler}
+    {extExec : Pubkey → Chain → List TxAccMeta → List Pubkey → ByteArray → Option Chain} {msg : SolanaMessage}
+    {c : Chain} {ix : CompiledIx} {post : SvmState} (own : ixProgramId msg ix = progId)
+    (run : entrypoint ACC_MEM_LO (serializeTxWithCpi c (toTxAccMetas msg ix) (msgSigners msg) ix.data progId hCpi) =
+      .ok () post)
+    (accepted : EndAccepted c (toTxAccMetas msg ix) (msgSigners msg) progId post) :
+    execCompiledIx progId entrypoint hCpi extExec msg c ix =
+      some (commitIx c (toTxAccMetas msg ix) (msgSigners msg) post) := by
+  simp only [execCompiledIx, own, beq_self_eq_true, ↓reduceIte, run, accepted]
 
 /-- Sequential execution of compiled instructions inside a transaction, short-circuiting with `none`
     on any failure. Intermediate states retain 0-lamport accounts (none is removed inside the transaction). -/
@@ -622,11 +635,12 @@ theorem sanitizedTx_multiIx_witness :
       | some cFinal => reapZeroLamportAccounts cFinal | none => c0).accts demoSenderKey = some a ∧ a.lamports = 1250
     unfold execCompiledIxs
     rw [hStep0]
-    unfold execCompiledIxs execCompiledIx
+    have second (c : Chain) : execCompiledIx demoProgId (fun _ => return ()) defaultCpiHandler extExec msg c ix1 =
+        some (commitIx c [] [demoSenderKey] _) :=
+      execCompiledIx_of_ok rfl rfl fun _ listed => absurd listed List.not_mem_nil
     dsimp only
-    have hPid1 : ixProgramId msg ix1 = demoProgId := rfl
-    rw [hPid1]
-    simp only [beq_self_eq_true, ↓reduceIte]
+    unfold execCompiledIxs
+    rw [second]
     change ∃ a, (reapZeroLamportAccounts (commitIx _ [] [demoSenderKey] _)).accts demoSenderKey = some a ∧
       a.lamports = 1250
     refine ⟨{ acctPre with key := demoSenderKey, lamports := acctPre.lamports + 250 }, ?_, by decide⟩

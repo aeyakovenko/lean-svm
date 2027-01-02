@@ -1,13 +1,14 @@
 /-
   Examples.ModelGaps
-  Programs on which the runtime model and Solana disagreed (lean-svm#181, #182, #194, #234),
+  Programs on which the runtime model and Solana disagreed (lean-svm#180, #181, #182, #194, #209, #234),
   and the clock that a callee reads (#256).
   `svm-runner/tests/model_gaps.rs` runs them on LiteSVM; the `#guard`s below run the same programs in
   the model.
 -/
 import LeanSVM
 import LeanSVM.Verify.CalleeLink
-import LeanSVM.Verify.EndAccepted
+import LeanSVM.Verify.AgaveTxn
+import LeanSVM.Verify.MessageLayer
 import LeanSVM.Verify.Harness
 
 open LeanSVM
@@ -701,11 +702,25 @@ private def burnTx (owner : Pubkey) : HarnessTx :=
 #guard (calleeTx 2 disown).succeeds disownByCall
 #guard !(calleeTx 2 disown [0x12, 0x34]).succeeds disownByCall
 
--- OPEN (#180, #209): what a program writes itself is not checked at the end of its instruction, nor before its next
--- call. The model accepts these; Solana refuses them.
-#guard (ownTx [0, 0, 0, 0, 0, 0, 0, 0]).succeeds growAroundCall
-#guard (ownTx [0x12, 0x34]).succeeds disown
-#guard (ownTx [0x12, 0x34]).succeeds disownThenCall
+/-- Does the handler succeed as a transaction, with the checks of the runtime at its end? -/
+private def committed (tx : HarnessTx) (handler : Ptr → SolanaM Unit) : Bool :=
+  (executeAgaveTxnWithStatus tx.toChain tx.programId
+    (fun input s => handler input { s with cpiHandler := tx.cpiHandler }) tx.toMetas tx.toSigners tx.ixData).2
+
+/-- And as an instruction of a message? `tx` is an `ownTx`; here its account signs too. -/
+private def committedInMessage (tx : HarnessTx) (handler : Ptr → SolanaM Unit) : Bool :=
+  let ix : CompiledIx := { programIdIdx := 2, acctIdxs := [0, 1], data := tx.ixData }
+  let msg : SolanaMessage :=
+    { numRequiredSignatures := 1, numReadonlySigned := 0, numReadonlyUnsigned := 2,
+      accountKeys := [testPubkey 1, calleeId, program], instructions := [ix] }
+  (execCompiledIx program handler tx.cpiHandler (fun _ _ _ _ _ => none) msg tx.toChain ix).isSome
+
+-- #180, #209: what a program writes itself is checked when it makes a call and at the end of its instruction.
+#guard [committed, committedInMessage].all fun accepts =>
+  !accepts (ownTx [0, 0, 0, 0, 0, 0, 0, 0]) growAroundCall &&
+  !accepts (ownTx [0x12, 0x34]) disown &&
+  accepts (ownTx [0, 0]) disown &&
+  !accepts (ownTx [0x12, 0x34]) disownThenCall
 
 /-! ### A call that resizes is recorded with the new length -/
 

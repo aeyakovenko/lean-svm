@@ -207,7 +207,9 @@ private theorem runIxs_none {msg c ix rest} (h : runIx msg c ix = none) :
 private theorem runIx_close_eq (ixs : List CompiledIx) (c : Chain) :
     runIx (mkTestMsg ixs) c ixClose = match receiptCloseEntry ACC_MEM_LO
         (serializeTxWithCpi c closeMetas [aliceKey] closeData closePid defaultCpiHandler) with
-      | .ok () sPost => some (commitIx c closeMetas [aliceKey] sPost) | .err _ _ => none := by
+      | .ok () sPost =>
+        if EndAccepted c closeMetas [aliceKey] closePid sPost then some (commitIx c closeMetas [aliceKey] sPost) else none
+      | .err _ _ => none := by
   unfold execCompiledIx
   dsimp only [mkTestMsg, ixProgramId, toTxAccMetas, msgSigners, ixClose, SolanaMessage.isWritableIndex,
     List.getD, List.getElem?_cons_zero, List.getElem?_cons_succ, List.take, List.map, Option.getD]
@@ -255,12 +257,16 @@ private theorem close_slots : slots (receiptCloseEntry ACC_MEM_LO
     (serializeTxWithCpi initChain closeMetas [aliceKey] closeData closePid defaultCpiHandler)) =
       some (midReceiptAcct, midAliceAcct) := by
   decide +kernel
+private theorem close_accepted : acceptedAfter initChain closeMetas [aliceKey] closePid (receiptCloseEntry ACC_MEM_LO
+    (serializeTxWithCpi initChain closeMetas [aliceKey] closeData closePid defaultCpiHandler)) = true := by
+  decide +kernel
 private theorem receiptClose_exec_step (ixs : List CompiledIx) :
     runIx (mkTestMsg ixs) initChain ixClose = some midChain := by
   rw [runIx_close_eq]
   have left := close_slots
+  have accepted := close_accepted
   generalize receiptCloseEntry ACC_MEM_LO
-    (serializeTxWithCpi initChain closeMetas [aliceKey] closeData closePid defaultCpiHandler) = result at left ⊢
+    (serializeTxWithCpi initChain closeMetas [aliceKey] closeData closePid defaultCpiHandler) = result at left accepted ⊢
   cases result with
   | err _ _ => cases left
   | ok _ post =>
@@ -271,7 +277,7 @@ private theorem receiptClose_exec_step (ixs : List CompiledIx) :
       rw [receipt, alice]
       exact upd2_swap (a := initReceiptAcct) (b := initAliceAcct) (a' := midReceiptAcct) (b' := midAliceAcct)
         rfl rfl alice_ne_receipt k
-    refine congrArg some ?_
+    refine (ite_eq_left (EndAccepted.of_step accepted rfl)).trans (congrArg some ?_)
     dsimp only [commitIx, midChain, mkTwoChain]
     congr 1
     exact funext accts
@@ -361,11 +367,13 @@ private theorem close_step : ∃ entry, EntryStep testDeployment initChain entry
   | ok u post =>
     cases u
     rw [run] at one
-    rw [← show commitIx initChain closeMetas [aliceKey] post = midChain from Option.some.inj one]
+    have accepted : EndAccepted initChain closeMetas [aliceKey] closePid post := .of_step close_accepted run
+    rw [← show commitIx initChain closeMetas [aliceKey] post = midChain from
+      Option.some.inj ((ite_eq_left accepted).symm.trans one)]
     refine ⟨_, .ours (linked := []) (returns := fun _ _ => none)
       (defaultCpiHandler_satisfies_cpiPolicyNested closePid) (fun k hk => ?_) (by
         unfold AgaveTxBounds
-        decide +kernel) unlinked_nil run rfl (EndAccepted.of_step (by decide +kernel) run)⟩
+        decide +kernel) unlinked_nil run rfl accepted⟩
     obtain rfl : k = aliceKey := List.mem_singleton.mp hk
     exact .inl ⟨rfl, (by decide : aliceKey ≠ ⟨99, 0, 0, 0⟩)⟩
 private theorem transfer_step : ∃ entry, EntryStep testDeployment midChain entry revivedChain := by

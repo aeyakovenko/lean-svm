@@ -876,7 +876,8 @@ theorem serializeTxWithCpi_cpiTrace_empty (c : Chain) (metas : List TxAccMeta) (
 
 /-- Execute one transaction against `entrypoint` with CPI handler `hCpi`, committing writable
     accounts via `commitTx` (end-of-transaction write-back + 0-lamport reaping) on `.ok () sPost`
-    and reverting atomically on `.err`. -/
+    and reverting atomically on `.err`. Like `executeChainTxn`, it runs none of the checks that Solana makes at
+    the end of an instruction. -/
 def executeChainTxnWithCpi (c : Chain) (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit)
     (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray) (hCpi : VerifyCpiHandler) : Chain :=
   let sPre := serializeTxWithCpi c metas signers ix progId hCpi
@@ -886,7 +887,9 @@ def executeChainTxnWithCpi (c : Chain) (progId : Pubkey) (entrypoint : Ptr → S
 
 /-- Execute one instruction against `entrypoint` with CPI handler `hCpi`, committing writable
     accounts via `commitIx` WITHOUT reaping 0-lamport accounts (matching Agave's in-transaction
-    `TransactionContext` between instructions of a multi-instruction transaction). -/
+    `TransactionContext` between instructions of a multi-instruction transaction).
+    It runs none of the checks that Solana makes at the end of an instruction; `execCompiledIx` asks for
+    `EndAccepted`. -/
 def executeChainIxWithCpi (c : Chain) (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit)
     (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray) (hCpi : VerifyCpiHandler) : Chain :=
   let sPre := serializeTxWithCpi c metas signers ix progId hCpi
