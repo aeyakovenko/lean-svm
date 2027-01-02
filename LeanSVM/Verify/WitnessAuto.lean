@@ -330,7 +330,7 @@ def fastSerializeMem (dpairs : List (List BufPiece × Nat × SerializedAccSpec))
       else if r < 8 + totalAccs + 8 + ix.size then byteArrayRead ix (r - (8 + totalAccs + 8))
       else if r < 8 + totalAccs + 8 + ix.size + 32 then
         pubkeyByte progId (r - (8 + totalAccs + 8 + ix.size))
-      else 0
+      else accPointerByte (dpairs.map (·.2.2)) (8 + totalAccs + 8 + ix.size + 32) r
 
 /-- Pinned CPI caller slot privilege table built directly from a precomputed `specs` list. -/
 def callerPrivsOfSpecs (specs : List SerializedAccSpec) : UInt64 → Option (Bool × Bool) :=
@@ -410,9 +410,15 @@ theorem serializeMem_eq_fast (c : Chain) (metas : List TxAccMeta) (signers : Lis
     (hLen : specs.length = specsLen) (hTot : totalAccsBytes specs = totalAccs) :
     serializeMem c metas signers ix progId =
       fastSerializeMem dpairs specsLen totalAccs ix progId := by
+  have hSpecs : dpairs.map (·.2.2) = specs := by
+    have hLenSpecs : specs.length = metas.length := hSp ▸ txAccSpecs_length c metas signers
+    refine List.ext_getElem (by simp [← hPLen, hLenSpecs]) fun j h1 h2 => ?_
+    have hj : j < dpairs.length := by simpa using h1
+    have := (hAll j (hPLen ▸ hj) hj).2.2
+    simpa using this.symm
   funext addr
   unfold serializeMem fastSerializeMem
-  rw [hSp, hLen, hTot]
+  rw [hSp, hLen, hTot, hSpecs]
   dsimp only
   split
   · rfl
