@@ -1,6 +1,6 @@
 // What Solana does with the programs of `Examples.ModelGaps` (lean-svm#181, #182, #193, #194,
 // #220, #234, #256).
-// The `#guard`s of that module state the same outcomes for the runtime model.
+// The Lean guards omit sha256NullWithLog because the model lacks ELF mappings (#304).
 use {
     litesvm::LiteSVM,
     solana_account::Account,
@@ -105,6 +105,26 @@ fn a_hash_over_a_null_slice_aborts() {
             "{entry}: {result:?}"
         );
     }
+}
+
+// #304: unlike sha256Null above, this program has a read-only segment at zero.
+// The four bytes read by the syscall are part of the emitter's eight zero bytes.
+#[test]
+fn sha256_reads_the_zero_prefix_of_rodata() {
+    use sha2::{Digest, Sha256};
+
+    let program = Address::new_from_array([9; 32]);
+    let other = Address::new_from_array([1; 32]);
+    let (mut svm, payer) = svm();
+    svm.add_program(program, &compile_unchecked("sha256NullWithLog")).unwrap();
+    put(&mut svm, other, program, 1_000_000_000, vec![0; 32]);
+    let ix = Instruction {
+        program_id: program,
+        data: vec![],
+        accounts: vec![AccountMeta::new(other, false)],
+    };
+    send(&mut svm, &payer, ix).unwrap();
+    assert_eq!(svm.get_account(&other).unwrap().data, Sha256::digest([0; 4]).to_vec());
 }
 
 /// `TokenError::NotRentExempt`.

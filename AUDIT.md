@@ -76,6 +76,10 @@ Where the model differs from the chain:
 - Its memory is total, while on chain a load or store outside the mapped regions faults, a read past an account's
   `data_len` among them (SIMD-0460). A promise that something succeeds holds only for a program that reads inside the
   data (`dsl_bounded`, [`Verify/Simd0460.lean`](LeanSVM/Verify/Simd0460.lean)).
+- The model rejects a nonempty SHA-256 input slice at address zero. For sBPF v3, when the compiler emits
+  `.rodata`, the read-only segment starts at zero with eight zero bytes. LiteSVM can hash the first four
+  bytes in `sha256NullWithLog`. Without that segment the same read in `sha256Null` faults
+  ([#304](https://github.com/aeyakovenko/lean-svm/issues/304), [paired tests](svm-runner/tests/model_gaps.rs)).
 - After a successful call Solana clears the bytes behind `data_len` of an account that the program owns and passes
   writable. The model keeps them. It says something false about a hand-written program that stores there and reads
   after a call; nothing in the DSL does that (`lean-svm#237`).

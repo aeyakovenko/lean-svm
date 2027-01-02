@@ -30,6 +30,12 @@ namespace Examples.ModelGaps
   SolanaM.require (rc == 0) Err.invalidArgument
 
 def sha256Null (input : Ptr) : SolanaM Unit := hashSliceAtNull sha256 input
+
+/-- Same slice as `sha256Null`. The string puts a read-only segment at address zero (#304). -/
+def sha256NullWithLog (input : Ptr) : SolanaM Unit := do
+  log "hello"
+  hashSliceAtNull sha256 input
+
 def keccak256Null (input : Ptr) : SolanaM Unit := hashSliceAtNull keccak256 input
 def blake3Null (input : Ptr) : SolanaM Unit := hashSliceAtNull blake3 input
 
@@ -519,6 +525,8 @@ private def hashTx : HarnessTx :=
                     isWritable := true } ] }
 
 #guard !hashTx.succeeds sha256Null
+-- #304: LiteSVM succeeds on sha256NullWithLog. The harness has no ELF mapping,
+-- so leave the success and digest checks to model_gaps.rs until the model supports it.
 #guard !hashTx.succeeds keccak256Null
 #guard !hashTx.succeeds blake3Null
 
