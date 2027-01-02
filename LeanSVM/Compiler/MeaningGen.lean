@@ -716,6 +716,17 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     let (t, q) ← enter parent (path ++ [0, 0, 1]) env' k
     pure (s!"{svm}sysLog64 {" ".intercalate (xs.map (·.1))} >>= fun _u{x} =>\n{t}",
       (s!"refine {lib}node_logThen {argList (xs.map (·.2))} (fun _ => ?_)") :: q)
+  | .letBind v (.externCall "sol_log_compute_units_" [])
+      (.letBind v' (.ctor 0 [.erased, .erased]) (.ret r)) => do
+    unless v' == v && r == v do fail "a log whose result is used"
+    endsWith ".erased" s!"{svm}sysLogComputeUnits" s!"{lib}node_logUnits {argList []}"
+  | .letBind v (.externCall "sol_log_compute_units_" [])
+      (.letBind v' (.ctor 0 [.erased, .erased]) (.cases s ((0, [x, y], k) :: _) none)) => do
+    unless v' == v && s == v do fail "a log in another shape"
+    let env' := (y, local' .erased) :: (x, local' .erased) :: env
+    let (t, q) ← enter parent (path ++ [0, 0, 1]) env' k
+    pure (s!"{svm}sysLogComputeUnits >>= fun _u{x} =>\n{t}",
+      (s!"refine {lib}node_logUnitsThen {argList []} (fun _ => ?_)") :: q)
   | .letBind v (.externCall "sol_set_return_data" [.var a, .var b])
       (.letBind v' (.ctor 0 [.erased, .erased]) (.ret r)) => do
     unless v' == v && r == v do fail "return data set before the end"

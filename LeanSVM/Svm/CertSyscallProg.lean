@@ -2,7 +2,8 @@
   LeanSVM.Svm.CertSyscallProg (`lean-svm#173`): smallest handlers reaching each dynamic-pointer
   syscall, plus two that read `Clock` offsets 0 and 32.
   `scripts/check-certify-kernel.sh` dumps their certificates and compiles them. `returnDataEntry`,
-  `log64Entry` and `sha256Entry` also pass `--kernel-proof` with no premise. The dumped `invokeEntry` theorem keeps
+  `log64Entry`, `sha256Entry` and the `logUnits` entries also pass `--kernel-proof` with no premise.
+  The dumped `invokeEntry` theorem keeps
   `SyscallWitness` and `NamedFrontendTcb` as premises, the dumped clock theorems keep `NamedFrontendTcb`.
 -/
 import LeanSVM
@@ -153,5 +154,35 @@ def clockHelperEntry (input : Ptr) : SolanaM Unit := do
   let n ← rawLoadU64 input
   SolanaM.require (n != 0) 1
   storeClockSlotAndTs input
+
+/-- Two logs of the compute units: one between two stores, one at the end. `sol_log_compute_units_`
+    takes no argument and reads and writes no memory. -/
+def logUnitsEntry (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 input
+  SolanaM.require (n != 0) 1
+  rawStoreU64 (input + 96) n
+  logComputeUnits
+  rawStoreU64 (input + 104) n
+  logComputeUnits
+
+@[noinline] def storeAndLogUnits (input : Ptr) (n : UInt64) : SolanaM Unit := do
+  rawStoreU64 (input + 96) n
+  logComputeUnits
+  rawStoreU64 (input + 104) n
+
+/-- The log of the compute units in a helper frame. -/
+def logUnitsHelperEntry (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 input
+  SolanaM.require (n != 0) 1
+  storeAndLogUnits input n
+
+/-- The log of the compute units with a stack buffer of the program's own. -/
+def logUnitsBufferEntry (input : Ptr) : SolanaM Unit := do
+  let buf ← stackAlloc 8
+  let n ← rawLoadU64 input
+  storeU64 buf 0 n
+  logComputeUnits
+  let m ← loadU64 buf 0
+  rawStoreU64 (input + 96) m
 
 end LeanSVM.Svm.CertSyscallProg
