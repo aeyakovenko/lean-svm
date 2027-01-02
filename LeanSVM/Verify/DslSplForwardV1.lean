@@ -207,7 +207,8 @@ theorem cpiCalleeIsSigner_4_3 {u s0 : SvmState} {inv : CpiInvocation}
     show (4 : UInt64).toNat = 4 from rfl, hMetas, expectedCpiMetasList, expectedCpiInfo]
   simp [expectedCpiMeta, hSelf, hAuthB]
 
-theorem resolveDefaultCpiInfos_4 {u s0 : SvmState} {inv : CpiInvocation}
+/-- The token program is handed the four accounts it was named, also when the last one is the source again. -/
+theorem resolveDefaultCpiInfos_4_keys {u s0 : SvmState} {inv : CpiInvocation}
     {src mint dst auth : AccountView} {buf : Ptr}
     (hBufPos : 0 < buf.toNat) (hBufHi : buf.toNat + 344 ≤ STACK_MEM_HI.toNat)
     (hMPtr : inv.metasPtr = buf + 40) (hMLen : inv.metasLen = 4)
@@ -215,7 +216,7 @@ theorem resolveDefaultCpiInfos_4 {u s0 : SvmState} {inv : CpiInvocation}
     (hMetas : decodeCpiMetas u.mem inv.metasPtr 4 =
       expectedCpiMetasList [(src, 1, 0), (mint, 0, 0), (dst, 1, 0), (auth, 0, 1)])
     (hSrcOk : AccPtrOk src) (hMintOk : AccPtrOk mint) (hDstOk : AccPtrOk dst) (hAuthOk : AccPtrOk auth)
-    (hNodup : ([src, mint, dst, auth].map (accKey s0)).Nodup)
+    (keys : TransferKeys s0 src mint dst auth)
     (hAbv : ∀ x, ACC_MEM_LO.toNat ≤ x.toNat → u.mem x = s0.mem x)
     (hSlots : inv.callerSlots = s0.callerSlots)
     (srcRec : OwnRecord s0 src) (mintRec : OwnRecord s0 mint) (dstRec : OwnRecord s0 dst)
@@ -230,9 +231,6 @@ theorem resolveDefaultCpiInfos_4 {u s0 : SvmState} {inv : CpiInvocation}
     memEq32_of_above (hK a ha).1 (hK a ha).2 (hK b hb).1 (hK b hb).2 hAbv
   have bytes : ∀ a, AccPtrOk a → memReadBytes u.mem a.keyPtr 32 = memReadBytes s0.mem a.keyPtr 32 := fun a ok =>
     keyBytes_of_above ok.1 ok.2 hAbv
-  simp only [List.map_cons, List.map_nil, List.nodup_cons, List.mem_cons, List.not_mem_nil,
-    or_false, not_or] at hNodup
-  obtain ⟨⟨h01, h02, h03⟩, ⟨h12, h13⟩, h23, _⟩ := hNodup
   have list : decodeCpiMetas u.mem inv.metasPtr 4 =
       [{ pubkeyPtr := memReadU64 u.mem inv.metasPtr, isWritable := u.mem (inv.metasPtr + 8) != 0,
          isSigner := u.mem (inv.metasPtr + 9) != 0 },
@@ -269,30 +267,29 @@ theorem resolveDefaultCpiInfos_4 {u s0 : SvmState} {inv : CpiInvocation}
   have isB : b0 = expectedCpiInfo s0 (buf + 104 + 56) mint := by
     rcases mb with rfl | rfl
     · change memEq32 u.mem src.keyPtr mint.keyPtr = true at eb
-      rw [hEq src mint hSrcOk hMintOk, decide_eq_false h01] at eb
+      rw [hEq src mint hSrcOk hMintOk, decide_eq_false keys.srcMint] at eb
       cases eb
     · rfl
   have isC : c0 = expectedCpiInfo s0 (buf + 104 + 56 + 56) dst := by
     rcases mc with rfl | rfl | rfl
     · change memEq32 u.mem src.keyPtr dst.keyPtr = true at ec
-      rw [hEq src dst hSrcOk hDstOk, decide_eq_false h02] at ec
+      rw [hEq src dst hSrcOk hDstOk, decide_eq_false keys.srcDst] at ec
       cases ec
     · change memEq32 u.mem mint.keyPtr dst.keyPtr = true at ec
-      rw [hEq mint dst hMintOk hDstOk, decide_eq_false h12] at ec
+      rw [hEq mint dst hMintOk hDstOk, decide_eq_false keys.mintDst] at ec
       cases ec
     · rfl
-  have isD : d0 = expectedCpiInfo s0 (buf + 104 + 56 + 56 + 56) auth := by
+  have isD : ∃ ip, d0 = expectedCpiInfo s0 ip auth := by
+    have named (a : AccountView) (ha : a ∈ ([src, mint, dst] : List AccountView)) (ok : AccPtrOk a)
+        (same : memEq32 u.mem a.keyPtr auth.keyPtr = true) : a = auth := by
+      rw [hEq a auth ok hAuthOk] at same
+      exact keys.isAuth a ha (of_decide_eq_true same)
     rcases md with rfl | rfl | rfl | rfl
-    · change memEq32 u.mem src.keyPtr auth.keyPtr = true at ed
-      rw [hEq src auth hSrcOk hAuthOk, decide_eq_false h03] at ed
-      cases ed
-    · change memEq32 u.mem mint.keyPtr auth.keyPtr = true at ed
-      rw [hEq mint auth hMintOk hAuthOk, decide_eq_false h13] at ed
-      cases ed
-    · change memEq32 u.mem dst.keyPtr auth.keyPtr = true at ed
-      rw [hEq dst auth hDstOk hAuthOk, decide_eq_false h23] at ed
-      cases ed
-    · rfl
+    · exact ⟨_, by rw [named src (by simp) hSrcOk ed]⟩
+    · exact ⟨_, by rw [named mint (by simp) hMintOk ed]⟩
+    · exact ⟨_, by rw [named dst (by simp) hDstOk ed]⟩
+    · exact ⟨_, rfl⟩
+  obtain ⟨ip, isD⟩ := isD
   rw [isB] at tb
   rw [isC] at tc
   rw [isD] at td
@@ -302,6 +299,24 @@ theorem resolveDefaultCpiInfos_4 {u s0 : SvmState} {inv : CpiInvocation}
   obtain ⟨i2, q2⟩ := expected_of_taken dstRec k2 (by rw [k2]; exact bytes dst hDstOk) tc
   obtain ⟨i3, q3⟩ := expected_of_taken authRec k3 (by rw [k3]; exact bytes auth hAuthOk) td
   exact ⟨i0, i1, i2, i3, by rw [resolved, q0, q1, q2, q3]⟩
+
+theorem resolveDefaultCpiInfos_4 {u s0 : SvmState} {inv : CpiInvocation}
+    {src mint dst auth : AccountView} {buf : Ptr}
+    (hBufPos : 0 < buf.toNat) (hBufHi : buf.toNat + 344 ≤ STACK_MEM_HI.toNat)
+    (hMPtr : inv.metasPtr = buf + 40) (hMLen : inv.metasLen = 4)
+    (hInfos : inv.infos = expectedCpiInfosList s0 (buf + 104) [src, mint, dst, auth])
+    (hMetas : decodeCpiMetas u.mem inv.metasPtr 4 =
+      expectedCpiMetasList [(src, 1, 0), (mint, 0, 0), (dst, 1, 0), (auth, 0, 1)])
+    (hSrcOk : AccPtrOk src) (hMintOk : AccPtrOk mint) (hDstOk : AccPtrOk dst) (hAuthOk : AccPtrOk auth)
+    (hNodup : ([src, mint, dst, auth].map (accKey s0)).Nodup)
+    (hAbv : ∀ x, ACC_MEM_LO.toNat ≤ x.toNat → u.mem x = s0.mem x)
+    (hSlots : inv.callerSlots = s0.callerSlots)
+    (srcRec : OwnRecord s0 src) (mintRec : OwnRecord s0 mint) (dstRec : OwnRecord s0 dst)
+    (authRec : OwnRecord s0 auth) :
+    ∃ i0 i1 i2 i3, resolveDefaultCpiInfos u.mem inv = some [expectedCpiInfo s0 i0 src, expectedCpiInfo s0 i1 mint,
+      expectedCpiInfo s0 i2 dst, expectedCpiInfo s0 i3 auth] :=
+  resolveDefaultCpiInfos_4_keys hBufPos hBufHi hMPtr hMLen hInfos hMetas hSrcOk hMintOk hDstOk hAuthOk
+    (.separate hNodup) hAbv hSlots srcRec mintRec dstRec authRec
 
 theorem isProgInv_of_above {u s0 : SvmState} {tokProg : AccountView} {inv : CpiInvocation}
     {pk : Pubkey} (hTokOk : AccPtrOk tokProg) (hProgPtr : inv.progKeyPtr = AccountView.keyPtr tokProg)
@@ -384,12 +399,33 @@ structure SplV1TransferPre (s0 : SvmState) (tokProg src mint dst auth : AccountV
   noOv         : (splBalance s0 dst).toNat + amt.toNat < 2 ^ 64
   disjBal      : apart (AccountView.dataPtr src + 64) 8 (AccountView.dataPtr dst + 64) 8
 
+theorem no_matching_delegate {u s0 : SvmState} {src auth : AccountView}
+    (hSrcD : ACC_MEM_LO.toNat ≤ (AccountView.dataPtr src).toNat ∧ (AccountView.dataPtr src).toNat + 165 < 2 ^ 64)
+    (hAuthK : ACC_MEM_LO.toNat ≤ (AccountView.keyPtr auth).toNat ∧ (AccountView.keyPtr auth).toNat + 32 < 2 ^ 64)
+    (hAbv : ∀ x, ACC_MEM_LO.toNat ≤ x.toNat → u.mem x = s0.mem x)
+    (noDelegate : s0.readU32 (AccountView.dataPtr src + 72) ≠ 1 ∨
+      readPubkey s0 (AccountView.dataPtr src + 76) ≠ accKey s0 auth) :
+    (memReadU32 u.mem (AccountView.dataPtr src + 72) == 1 &&
+      memEq32 u.mem (AccountView.dataPtr src + 76) (AccountView.keyPtr auth)) = false := by
+  rcases noDelegate with free | other
+  · have tag : memReadU32 u.mem (AccountView.dataPtr src + 72) ≠ 1 := fun one =>
+      free ((memReadU32_add_eq_of_above (k := 72) rfl hSrcD.1 (by omega) hAbv).symm.trans one)
+    rw [beq_eq_false_iff_ne.mpr tag]
+    rfl
+  · have at76 : (AccountView.dataPtr src + 76).toNat = (AccountView.dataPtr src).toNat + 76 :=
+      u64_add_k_toNat (p := AccountView.dataPtr src) (c := 76) (k := 76) rfl (by omega)
+    have key : memEq32 u.mem (AccountView.dataPtr src + 76) (AccountView.keyPtr auth) = false := by
+      rw [memEq32_of_above (by omega) (by omega) hAuthK.1 hAuthK.2 hAbv]
+      exact decide_eq_false other
+    rw [key, Bool.and_false]
+
 /-- Classic SPL Token v1 callee obligation holds under every handler that behaves like `defaultCpiHandler` on the
-    calls it models, as `CpiPolicyNested` requires. -/
-theorem splV1_callee_admits {s0 : SvmState} {tokProg src mint dst auth : AccountView}
+    calls it models, as `CpiPolicyNested` requires. The authority is a fourth account or the
+    source. -/
+theorem splV1_callee_admits_keys {s0 : SvmState} {tokProg src mint dst auth : AccountView}
     {amt : UInt64} {decimals : UInt8}
     (hHand : ∀ mem inv, IsModelledCall mem inv → s0.cpiHandler mem inv = defaultCpiHandler mem inv)
-    (geom : TransferViewsGeom s0 tokProg src mint dst auth)
+    (geom : TransferAccounts s0 tokProg src mint dst auth) (keys : TransferKeys s0 src mint dst auth)
     (pre : SplV1TransferPre s0 tokProg src mint dst auth amt decimals) :
     TransferCalleeAdmits s0 tokProg src mint dst auth amt decimals := by
   intro u buf signersPtr entries views sgCount L inv hBufHi hBufPos hAbv hCaller hPriv hSlots
@@ -424,8 +460,8 @@ theorem splV1_callee_admits {s0 : SvmState} {tokProg src mint dst auth : Account
   have hInvPriv : inv.callerSlotPrivileges = s0.callerSlotPrivileges := hPriv
   have hInvCaller : inv.callerProgramId = u.callerProgramId := rfl
   have hInvSeeds : inv.seedsPtr = signersPtr ∧ inv.seedsLen = sgCount := ⟨rfl, rfl⟩
-  obtain ⟨i0, i1, i2, i3, hRes⟩ := resolveDefaultCpiInfos_4 hBufPos hBufHi hMPtr hMLen hInfos hMetas
-    geom.srcOk geom.mintOk geom.dstOk geom.authOk geom.nodup hAbv hSlots
+  obtain ⟨i0, i1, i2, i3, hRes⟩ := resolveDefaultCpiInfos_4_keys hBufPos hBufHi hMPtr hMLen hInfos hMetas
+    geom.srcOk geom.mintOk geom.dstOk geom.authOk keys hAbv hSlots
     (.of_noProgramRecord geom.srcCon.plain.2) geom.mintRec (.of_noProgramRecord geom.dstCon.plain.2) geom.authRec
   have hW0 := cpiCalleeIsWritable_4 (ip := i0) hBufPos hBufHi hMPtr hMLen hMetas hInvPriv
     geom.srcOk geom.srcWr hAbv (Or.inl ⟨rfl, rfl⟩)
@@ -447,10 +483,6 @@ theorem splV1_callee_admits {s0 : SvmState} {tokProg src mint dst auth : Account
     memReadU64_add_eq_of_above (k := 64) rfl hSrcD.1 (by omega) hAbv
   have hDstBalU : memReadU64 u.mem (AccountView.dataPtr dst + 64) = splBalance s0 dst :=
     memReadU64_add_eq_of_above (k := 64) rfl hDstD.1 (by omega) hAbv
-  have hSrcNeDst : accKey s0 src ≠ accKey s0 dst := by
-    have hN := geom.nodup
-    simp only [List.map_cons, List.nodup_cons, List.mem_cons, not_or] at hN
-    exact hN.1.2.1
   have hLen10 : inv.dataLen ≥ 10 := by
     rw [hDLen]
     decide
@@ -485,22 +517,10 @@ theorem splV1_callee_admits {s0 : SvmState} {tokProg src mint dst auth : Account
   have hAO : memEq32 u.mem (AccountView.dataPtr src + 32) (AccountView.keyPtr auth) = true := by
     rw [memEq32_of_above (by omega) (by omega) hAuthK.1 hAuthK.2 hAbv]
     exact decide_eq_true pre.srcAuth
-  have hNoDel : (memReadU32 u.mem (AccountView.dataPtr src + 72) == 1 &&
-      memEq32 u.mem (AccountView.dataPtr src + 76) (AccountView.keyPtr auth)) = false := by
-    rcases pre.noDelegate with free | other
-    · have tag : memReadU32 u.mem (AccountView.dataPtr src + 72) ≠ 1 := fun one =>
-        free ((memReadU32_add_eq_of_above (k := 72) rfl hSrcD.1 (by omega) hAbv).symm.trans one)
-      rw [beq_eq_false_iff_ne.mpr tag]
-      rfl
-    · have at76 : (AccountView.dataPtr src + 76).toNat = (AccountView.dataPtr src).toNat + 76 :=
-        u64_add_k_toNat (p := AccountView.dataPtr src) (c := 76) (k := 76) rfl (by omega)
-      have key : memEq32 u.mem (AccountView.dataPtr src + 76) (AccountView.keyPtr auth) = false := by
-        rw [memEq32_of_above (by omega) (by omega) hAuthK.1 hAuthK.2 hAbv]
-        exact decide_eq_false other
-      rw [key, Bool.and_false]
+  have hNoDel := no_matching_delegate ⟨hSrcD.1, hSrcSpan⟩ hAuthK hAbv pre.noDelegate
   have hNSelf : memEq32 u.mem (AccountView.keyPtr src) (AccountView.keyPtr dst) = false := by
     rw [memEq32_of_above hSrcK.1 hSrcK.2 hDstK.1 hDstK.2 hAbv]
-    exact decide_eq_false hSrcNeDst
+    exact decide_eq_false keys.srcDst
   have hBalU : (memReadU64 u.mem (inv.dataPtr + 1)).toNat ≤
       (memReadU64 u.mem (AccountView.dataPtr src + 64)).toNat := by
     rw [hAmt', hSrcBalU]
@@ -524,6 +544,15 @@ theorem splV1_callee_admits {s0 : SvmState} {tokProg src mint dst auth : Account
   refine ⟨_, hHandEq.trans hSucc.1, hSucc.2.1, hSucc.2.2, fun x hNS hND => ?_⟩
   rw [memWriteU64_outside _ (AccountView.dataPtr dst + 64) x _ hDst64NW (fun h => hND (inSpan_8_iff_inSpanNat.mp h)),
       memWriteU64_outside _ (AccountView.dataPtr src + 64) x _ hSrc64NW (fun h => hNS (inSpan_8_iff_inSpanNat.mp h))]
+
+/-- `splV1_callee_admits_keys` for four different accounts. -/
+theorem splV1_callee_admits {s0 : SvmState} {tokProg src mint dst auth : AccountView}
+    {amt : UInt64} {decimals : UInt8}
+    (hHand : ∀ mem inv, IsModelledCall mem inv → s0.cpiHandler mem inv = defaultCpiHandler mem inv)
+    (geom : TransferViewsGeom s0 tokProg src mint dst auth)
+    (pre : SplV1TransferPre s0 tokProg src mint dst auth amt decimals) :
+    TransferCalleeAdmits s0 tokProg src mint dst auth amt decimals :=
+  splV1_callee_admits_keys hHand geom.toTransferAccounts (.separate geom.nodup) pre
 
 /-- **THEOREM (`splTransferChecked_fwd_ok`)**: Generic constructive forward execution for unsigned
     classic SPL Token v1 `CPI.tokenTransferChecked`, for every handler that agrees with `defaultCpiHandler` on the

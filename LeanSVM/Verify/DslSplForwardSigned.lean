@@ -195,11 +195,11 @@ theorem pda3_buf_fwd_signed {u s0 : SvmState} {sbuf keySeedPtr keyPtr : Ptr}
       beq_self_eq_true, Bool.and_self, Bool.true_or]
 
 /-- Constructive forward execution of compiled 3-seed PDA-signed `CPI.tokenTransferCheckedSigned`
-    for ANY callee handler satisfying `TransferCalleeAdmits`. -/
-theorem tokenTransferCheckedSigned_fwd_core
+    for ANY callee handler satisfying `TransferCalleeAdmits`. The authority is a fourth account or the source. -/
+theorem tokenTransferCheckedSigned_fwd_core_keys
     {tokProg src mint dst pdaAuth : AccountView} {amt : UInt64} {decimals : UInt8}
     {tagU32 : UInt32} {keySeedPtr : Ptr} {bump : UInt8} {s0 : SvmState}
-    (geom : TransferViewsGeom s0 tokProg src mint dst pdaAuth)
+    (geom : TransferAccounts s0 tokProg src mint dst pdaAuth) (keys : TransferKeys s0 src mint dst pdaAuth)
     (hSpLo : 449 ≤ s0.stackSp.toNat) (hSpHi : s0.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hSeedLo : ACC_MEM_LO.toNat ≤ keySeedPtr.toNat) (hSeedNW : keySeedPtr.toNat + 32 < 2 ^ 64)
     (hProgLen : s0.callerProgramId.length = 32)
@@ -355,8 +355,8 @@ theorem tokenTransferCheckedSigned_fwd_core
   have hAHi : sA.stackSp.toNat ≤ STACK_MEM_HI.toNat := by
     rw [hASpA]
     omega
-  obtain ⟨sPost, hExec, hPost⟩ := mirrorExecTransferChecked_fwd (s0 := s0) (sA := sA) (accs4Ptr := a)
-    (signersPtr := a + 88) geom (hAH.trans hSA0Fields.2.1) (hAC.trans hSA0Fields.2.2.1)
+  obtain ⟨sPost, hExec, hPost⟩ := mirrorExecTransferChecked_fwd_keys (s0 := s0) (sA := sA) (accs4Ptr := a)
+    (signersPtr := a + 88) geom keys (hAH.trans hSA0Fields.2.1) (hAC.trans hSA0Fields.2.2.1)
     (hAPriv.trans hSA0Fields.2.2.2.2.2.2.2.2.1) (hASlot.trans hSA0Fields.2.2.2.2.1)
     (hATx.trans hSA0Fields.2.2.2.1) (hABase.trans hSA0Fields.2.2.2.2.2.1)
     (hALink.trans hSA0Fields.2.2.2.2.2.2.1) (hATrace.trans hSA0Fields.2.2.2.2.2.2.2.1)
@@ -414,5 +414,27 @@ theorem tokenTransferCheckedSigned_fwd_core
     rw [hTailEq, bind_step_eq hM]
   rw [hSpEq] at hPost
   exact ⟨sPost, hDef.trans hExec, hPost⟩
+
+/-- Constructive forward execution of compiled 3-seed PDA-signed `CPI.tokenTransferCheckedSigned`
+    for ANY callee handler satisfying `TransferCalleeAdmits`, with four different accounts. -/
+theorem tokenTransferCheckedSigned_fwd_core
+    {tokProg src mint dst pdaAuth : AccountView} {amt : UInt64} {decimals : UInt8}
+    {tagU32 : UInt32} {keySeedPtr : Ptr} {bump : UInt8} {s0 : SvmState}
+    (geom : TransferViewsGeom s0 tokProg src mint dst pdaAuth)
+    (hSpLo : 449 ≤ s0.stackSp.toNat) (hSpHi : s0.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (hSeedLo : ACC_MEM_LO.toNat ≤ keySeedPtr.toNat) (hSeedNW : keySeedPtr.toNat + 32 < 2 ^ 64)
+    (hProgLen : s0.callerProgramId.length = 32)
+    (hSrcOwn : accOwner s0 src = accKey s0 tokProg)
+    (hDstOwn : accOwner s0 dst = accKey s0 tokProg)
+    (hSrcLen : 165 ≤ (s0.readU64 (src + ABI.accDataLenOffset)).toNat)
+    (hDstLen : 165 ≤ (s0.readU64 (dst + ABI.accDataLenOffset)).toNat)
+    (hDer : pdaDerive (pda3SeedsBytes tagU32 (readPubkey s0 keySeedPtr) bump) s0.callerProgramId =
+      pubkeyToBytes (accKey s0 pdaAuth))
+    (hOff : ConcreteIsOffCurvePda (accKey s0 pdaAuth))
+    (hCallee : TransferCalleeAdmits s0 tokProg src mint dst pdaAuth amt decimals) :
+    ∃ sPost, CPI.tokenTransferCheckedSigned tokProg src mint dst pdaAuth amt decimals tagU32
+      keySeedPtr bump s0 = .ok () sPost ∧ SplTransferFwdPost s0 sPost src dst amt 448 :=
+  tokenTransferCheckedSigned_fwd_core_keys geom.toTransferAccounts (.separate geom.nodup)
+    hSpLo hSpHi hSeedLo hSeedNW hProgLen hSrcOwn hDstOwn hSrcLen hDstLen hDer hOff hCallee
 
 end LeanSVM.Verify.DslSplForward
