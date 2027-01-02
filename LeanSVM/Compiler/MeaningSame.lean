@@ -700,8 +700,17 @@ def closeByNumbers (g : MVarId) (new : Option FVarId := none) : SameM Bool := g.
       | none, some q' => if written q' == written t then some (h', q', h, t) else none
       | none, none => none
     let some (no, denied, yes, yesType) := found | continue
-    let here ← mkEqMP (← rewritten yesType) yes
-    let wrong := mkApp no (← mkEqMPR (← rewritten denied) here)
+    -- A proof that rewrites a word on which another part of the condition depends is not type correct: without it
+    -- the path is walked like any other.
+    let built : Option Expr ← try
+        let here ← mkEqMP (← rewritten yesType) yes
+        let wrong := mkApp no (← mkEqMPR (← rewritten denied) here)
+        check wrong
+        pure (some wrong)
+      catch e =>
+        IO.eprintln s!"svm_same: a path was not ended by its numbers: {← e.toMessageData.toString}"
+        pure none
+    let some wrong := built | continue
     learn wrong
     g.assign (← mkFalseElim (← g.getType) wrong)
     return true
