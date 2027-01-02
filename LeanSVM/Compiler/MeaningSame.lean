@@ -4658,7 +4658,7 @@ def mayBeSame (facts : Array Fact) (a b : Expr) : Bool := Id.run do
 
 /-- The limit of one question of `byWords?`, as `withLimit` takes it. A "no" costs all there is, so this is small. A
 wrong "no" only loses a shortcut. -/
-def byWordsLimit : Nat := 10
+def byWordsLimit : Nat := 20
 
 /-- Whether `c` holds, if a known condition says the same of the same numbers: `a ≤ x` is known, and `a ≤ 18` is asked
 where `x` is 18. Named values count by what they stand for. -/
@@ -4674,6 +4674,7 @@ def byWords? (known : Array Fact) (c : Expr) : SameM (Option Fact) := do
   let same? (a b : Expr) : SameM (Option Expr) := attempt? do
     -- A "no" under less than the whole limit can come from what was done before, and is not kept.
     let short := (← heartbeatsLeft).any (· < byWordsLimit * 1000 * 1000)
+    let begun ← IO.getNumHeartbeats
     withLimit byWordsLimit do
     let (ra, rb) := (← plain a, ← plain b)
     if loneVariable known ra.expr rb.expr || !mayBeSame known ra.expr rb.expr then return none
@@ -4688,6 +4689,10 @@ def byWords? (known : Array Fact) (c : Expr) : SameM (Option Fact) := do
           unless e.isRuntime do throw e
           noteStop stopped
           return none
+        -- A "yes" near the limit is said: the next one of its kind may be a "no".
+        let used := ((← IO.getNumHeartbeats) - begun) / (1000 * 1000)
+        if found.isSome && used ≥ byWordsLimit / 2 then
+          IO.eprintln s!"svm_same: byWords? said yes after {used}M heartbeats, of {byWordsLimit}M"
         unless short && found.isNone do
           modify fun s => { s with equalWords := s.equalWords.insert key found }
         pure found
