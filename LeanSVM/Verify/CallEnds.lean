@@ -332,7 +332,7 @@ theorem ends_of_wired {mid t : SvmState} {program : AccountView} {entries : List
     (one : t.cpiCalls = mid.cpiCalls ++ [made])
     (windows : ∀ e ∈ entries, CpiInvokeAuto.AccWindow e.1) (records : ∀ a ∈ views, OwnRecord mid a)
     (slots : t.callerSlots = mid.callerSlots) : ∃ umem, Ends mid t umem entries views made := by
-  obtain ⟨s, u, call, ix, same, sp, wire, step⟩ := wired
+  obtain ⟨s, u, call, ix, same, -, sp, wire, step⟩ := wired
   have signed := signedCall_of_run step
   have recorded : made = cpiCallOf u.mem t.mem (call.inv u) :=
     (List.singleton_inj.mp (List.append_inj' (one.symm.trans (cpiCalls_of_step step)) rfl).2)
@@ -340,7 +340,7 @@ theorem ends_of_wired {mid t : SvmState} {program : AccountView} {entries : List
   have here : ∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat → u.mem x = mid.mem x := fun x far =>
     (wire.above x (by
       have := sp top
-      omega)).trans (same x far)
+      omega)).trans (same x (Nat.le_trans low far))
   have length : ∀ a ∈ views, s.readU64 (a + ABI.accDataLenOffset) = mid.readU64 (a + ABI.accDataLenOffset) := by
     intro a member
     have := above a member

@@ -256,12 +256,13 @@ theorem transferChecked_record {tokProg source mint dest authority : AccountView
       accKey { u with stackSp := buf + 328 } a = accKey s a := keyAbove_window (window a member) uAbove
   have wired : Wired s t tokProg [(source, 1, 0), (mint, 0, 0), (dest, 1, 0), (authority, 0, 1)]
       [source, mint, dest, authority] := by
-    obtain ⟨s', u', call, ix, same, sp', wire, step⟩ := wired
-    refine ⟨s', u', call, ix, fun x far => (same x far).trans (uAbove x ?_), fun top => sp' (by
+    obtain ⟨s', u', call, ix, same_, rest, sp', wire, step⟩ := wired
+    refine ⟨s', u', call, ix, fun x far => (same_ x far).trans (uAbove x far), ?_, fun top => sp' (by
       change (buf + 328).toNat ≤ _
       omega), wire, step⟩
-    have : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
-    omega
+    have written : data.emit (buf + 328) 0 (Pure.pure ()) start = .ok () u := same
+    cases written
+    exact rest
   refine ⟨made, ?_, ?_, ?_, wired⟩
   rotate_left 2
   · intro default
@@ -341,7 +342,8 @@ theorem recorded (spl : SplTransferCall ι α β) (b : TxSlotBundle c ms sg ix p
       omega)
   have finish {sA : SvmState} {accs signers : Ptr} {made0 : CpiCall}
       (one : post.cpiCalls = mid.cpiCalls ++ [made0])
-      (after : ∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat → sA.mem x = mid.mem x)
+      (after : ∀ x : UInt64, STACK_MEM_HI.toNat ≤ x.toNat → sA.mem x = mid.mem x)
+      (stack : sA = { mid with mem := sA.mem, stackSp := sA.stackSp })
       (handler : sA.cpiHandler = mid.cpiHandler)
       (lo : 344 ≤ sA.stackSp.toNat) (hi : sA.stackSp.toNat ≤ STACK_MEM_HI.toNat)
       (h0 : sA.readU64 accs = b.slotPtr (idx spl.src).val)
@@ -363,12 +365,14 @@ theorem recorded (spl : SplTransferCall ι α β) (b : TxSlotBundle c ms sg ix p
             (b.slotPtr (idx spl.dst).val, 1, 0), (b.slotPtr (idx spl.authAcct).val, 0, 1)]
           [b.slotPtr (idx spl.src).val, b.slotPtr (idx spl.mint).val, b.slotPtr (idx spl.dst).val,
             b.slotPtr (idx spl.authAcct).val] := by
-    obtain ⟨made, grown, is, known, s, u, call, ix, same, sp', wire, step⟩ :=
+    obtain ⟨made, grown, is, known, s, u, call, ix, same, rest, sp', wire, step⟩ :=
       transferChecked_record windows lo hi h0 h1 h2 h3 exec
     obtain ⟨old, -⟩ := List.append_inj' (one.symm.trans grown) rfl
-    simp only [keyOf after] at is
+    simp only [keyOf fun x far => after x (Nat.le_trans above far)] at is
     exact ⟨made, old ▸ grown, is, fun default => known (handler.trans default), s, u, call, ix,
-      fun x far => (same x far).trans (after x far), fun _ => sp' hi, wire, step⟩
+      fun x far => (same x far).trans (after x far), by
+      rw [stack] at rest
+      exact rest, fun _ => sp' hi, wire, step⟩
   unfold SplTransferCall.send at sent
   cases auth : spl.auth with
   | signer k =>
@@ -400,9 +404,9 @@ theorem recorded (spl : SplTransferCall ι α β) (b : TxSlotBundle c ms sg ix p
           (keeps_store _ _ _).then fun _ => (keeps_store _ _ _).then fun _ => one_transferChecked _ _ _ _ _
       exact whole _ _ _ sent
     obtain ⟨made0, one⟩ := one
-    obtain ⟨accs, sA, sp, lo, hi, handler, -, -, spA, after, h0, h1, h2, h3, exec⟩ :=
+    obtain ⟨accs, sA, sp, lo, hi, handler, -, -, spA, after, stack, h0, h1, h2, h3, exec⟩ :=
       Token2022Transfer.unsigned_prep_sA b need high sent
-    exact finish one after handler (spA ▸ lo) (spA ▸ hi) h0 h1 h2 h3 exec
+    exact finish one after stack handler (spA ▸ lo) (spA ▸ hi) h0 h1 h2 h3 exec
   | pda k tag seedAcct bump =>
     have authAcct : spl.authAcct = k := by
       unfold SplTransferCall.authAcct
@@ -413,7 +417,7 @@ theorem recorded (spl : SplTransferCall ι α β) (b : TxSlotBundle c ms sg ix p
     have need : 449 ≤ mid.stackSp.toNat := by
       rw [auth] at low
       exact low
-    obtain ⟨accs, sA, sp, lo, hi, handler, -, -, -, spA, after, h0, h1, h2, h3, -, exec⟩ :=
+    obtain ⟨accs, sA, sp, lo, hi, handler, -, -, -, spA, after, stack, h0, h1, h2, h3, -, exec⟩ :=
       Token2022Transfer.signed_prep_sA b need high sent
     have one : ∃ made0, post.cpiCalls = mid.cpiCalls ++ [made0] := by
       have whole : MakesOneCall (CPI.tokenTransferCheckedSigned (b.slotPtr (idx spl.tokProg).val)
@@ -433,7 +437,7 @@ theorem recorded (spl : SplTransferCall ι α β) (b : TxSlotBundle c ms sg ix p
         exact one_transferChecked _ _ _ _ _ _ _ _ mirror
       exact whole _ _ _ sent
     obtain ⟨made0, one⟩ := one
-    exact finish one after handler (spA ▸ lo) (spA ▸ hi) h0 h1 h2 h3 exec
+    exact finish one after stack handler (spA ▸ lo) (spA ▸ hi) h0 h1 h2 h3 exec
 
 private theorem lens_transferChecked (tokProg : AccountView) (accs : Ptr) (amount : UInt64) (decimals : UInt8)
     (signers : Ptr) : CallLinked.KeepsTables (mirrorExecTransferChecked tokProg accs amount decimals signers) := by
@@ -516,7 +520,7 @@ variable {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray
 `when_` holds. With the transfer: the program is an accepted token program, and the one call is `TransferChecked`
 with these accounts and signer. With SPL Token in the slot, the authority was allowed to, the tokens moved, and
 apart from source and destination the accounts are as the writes leave them. Without it: no call, only the writes.
-With Token-2022 nothing is said about any account. -/
+With Token-2022 nothing is said about any account; for that see `ran_transfer_token2022`. -/
 theorem ran_transfer {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
     (safe : (h c.slot).toUpdateN.Safe) (bound : (h c.slot).toUpdateN.Bounded)
     {spl : SplTransferCall (Fin n) α β} {when_ : α → UInt64 → β → Bool}

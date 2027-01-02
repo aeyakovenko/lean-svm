@@ -38,10 +38,12 @@ def NobodyCanFreeze (mint : ChainAcct) : Prop :=
   mint.owner = splTokenProgId ∧ mint.data.size = 82 ∧ byteArrayRead mint.data 45 = 1 ∧
   byteArrayReadU32 mint.data 46 = 0
 
-/-- What a transfer of `amount` tokens of `mint` from `src` to `dst`, signed by `auth`, did from `c` to `c'`. -/
-structure Transferred (c c' : Chain) (mint src dst auth : Pubkey) (amount : UInt64) : Prop where
-  source : IsTokenAccount c mint src
-  destination : IsTokenAccount c mint dst
+/-- What a transfer of `amount` tokens of `mint` from `src` to `dst`, signed by `auth`, did from `c` to `c'`. Both
+accounts are of SPL Token, unless `Holds` says which accounts of another token program they are. -/
+structure Transferred (c c' : Chain) (mint src dst auth : Pubkey) (amount : UInt64)
+    (Holds : Chain → Pubkey → Pubkey → Prop := IsTokenAccount) : Prop where
+  source : Holds c mint src
+  destination : Holds c mint dst
   /-- `auth` owned the source, or was its delegate with an allowance that covered the amount. -/
   allowed : (c.acctOrEmpty src).splOwner = auth ∨
     ((c.acctOrEmpty src).splDelegateOpt = 1 ∧ (c.acctOrEmpty src).splDelegateKey = auth ∧

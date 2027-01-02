@@ -12,7 +12,7 @@ the call, and then left the accounts alone. From the successful `run` it gives w
 
 With the classic SPL Token program the amounts are stated. With Token-2022 nothing is promised: to the policy of
 `EntryStep` it is a program like any other, so not even the balances are known. A promise about amounts takes
-`programs := .classic`.
+`programs := .classic`, or the assumption `Token2022PlainTransfer` (`Handler.ran_transfer_token2022`).
 -/
 set_option autoImplicit false
 
@@ -145,7 +145,7 @@ private structure Moved (mid post : SvmState) (source mint dest authority : Acco
     be the source itself (`spl.auth.acct = spl.src`).
 
     With Token-2022 nothing is promised, not even balances: a promise about amounts must require
-    `programs := .classic`. -/
+    `programs := .classic` or assume `Token2022PlainTransfer`. -/
 theorem VerifiedCpiHandler.SplTransferCall.transferred {ι α β : Type} (spl : SplTransferCall ι α β)
     (b : TxSlotBundle c ms sg ix pid ms.length) (idx : ι → Fin ms.length) (full : ∀ i, b.nonDup (idx i) = true)
     {dirty : List (Fin ms.length)} {mid post final : SvmState} {a : α} {r : β}

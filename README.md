@@ -250,7 +250,8 @@ dsl_unpack cast at read compute
 call. `TransactionVaultTest` uses it. If the call is a declared `SplTransferCall`, `Handler.ran_transfer` gives the
 balances: exactly the amount leaves the source and arrives at the destination, and both accounts are otherwise as
 before. This holds for SPL Token. With Token-2022 nothing is promised, not even balances, so a promise about amounts
-takes `programs := .classic`.
+takes `programs := .classic`, or the assumption `Token2022PlainTransfer` about a mint and accounts without extensions:
+`Handler.ran_transfer_token2022`.
 
 Two rules in `LeanSVM/Verify/TransactionHandlerKept.lean` are for whole histories. `Handler.entryKeepsGiven` shows that
 a handler keeps a record, by one question for each account it writes. `KeepsForeign.handler` shows that it leaves the

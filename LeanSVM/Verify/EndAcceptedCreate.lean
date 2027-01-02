@@ -190,7 +190,8 @@ theorem InSync.tables {room used : Nat} {s u t : SvmState} (at_ : InSync b room 
     ⟨sp, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun _ _ => rfl, rfl⟩
   have wire := (marshalLayout_spec fits scratch (Nat.le_refl _) window write).1
   have wired : Wired s t program entries views :=
-    ⟨{ u with stackSp := buf + data }, v, _, ixSlice, fun x far => mem x (Nat.le_trans above far), fun _ => (by
+    ⟨{ u with stackSp := buf + data }, v, _, ixSlice, mem, by
+      rw [written.state], fun _ => (by
       change (buf + data).toNat ≤ _
       omega), wire, step⟩
   have called : v.cpiCalls = s.cpiCalls := by
