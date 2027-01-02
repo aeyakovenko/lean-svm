@@ -62,6 +62,7 @@ import LeanSVM.Svm.CheckerPdaTest
 import LeanSVM.Svm.CheckerHandlerTest
 import LeanSVM.Svm.CheckerSurfaceTest
 import LeanSVM.Svm.CheckerPromiseTest
+import LeanSVM.Svm.CheckerArgumentsTest
 import LeanSVM.Svm.CheckerImplTest
 import LeanSVM.Svm.CheckerCreateTest
 import LeanSVM.Svm.CheckerCreateRunTest

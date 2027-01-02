@@ -1,5 +1,6 @@
 import Lean
 import LeanSVM.Compiler.ReplacedCode
+import LeanSVM.Svm.ArgumentsExt
 
 /-!
 # LeanSVM.Svm.Checker
@@ -1531,6 +1532,46 @@ register_option leanSvm.checker.strictDeadImpl : Bool := {
   descr := "Treat unreachable Impl declarations (DEAD IMPL) as hard errors in #audit_check"
 }
 
+/-- The reads of `ByteArray` that a promise can name. -/
+private def byteReads : List Name :=
+  [`LeanSVM.Verify.byteArrayRead, `LeanSVM.Verify.byteArrayReadU16, `LeanSVM.Verify.byteArrayReadU32,
+    `LeanSVM.Verify.byteArrayReadU64, `LeanSVM.Verify.byteArrayReadPubkey]
+
+/-- A declaration of `Audit` must not read the instruction data at a literal offset of a call that declares its
+`arguments` (`lean-svm#246`): it names the field. Byte 0, the opcode, may be read where no field is. This looks for
+`byteArrayRead.. d.ix n` as written; it is a rule about what the page says, not a proof that no byte is read. -/
+private def argumentErrors (env : Environment) (pfx : Name) (auditConsts : Array Name) :
+    CommandElabM (Array String) := do
+  let calls := Svm.Arguments.callExt.getState env
+  if calls.isEmpty then return #[]
+  let made := Svm.Arguments.madeExt.getState env
+  let found ← IO.mkRef (#[] : Array String)
+  for n in auditConsts do
+    if made.contains n then continue
+    let some ci := env.find? n | continue
+    let exprs := ci.type :: (match ci with | .defnInfo d => [d.value] | _ => [])
+    liftTermElabM do
+      for e in exprs do
+        Meta.forEachExpr (← Meta.zetaReduce e) fun s => do
+          unless s.getAppNumArgs == 2 && byteReads.any s.getAppFn.isConstOf do return
+          let data := s.appFn!.appArg!
+          unless data.isAppOf `LeanSVM.Verify.Attempt.ix do return
+          let some off := s.appArg!.nat? <|> s.appArg!.rawNatLit? | return
+          let some call := (← Meta.inferType data.appArg!).getAppFn.constName? | return
+          let some fields := calls.find? call | return
+          let what ← match fields.find? fun f => f.off ≤ off && off < f.off + f.bytes with
+            | none =>
+              if off == 0 then return
+              pure "where no argument is declared"
+            | some f =>
+              let within := off - f.off
+              let element := if f.count == 0 then "" else s!" {within / f.kind.width}"
+              if within % f.kind.width == 0 then
+                pure s!"which is the argument `{f.name}`: write `d.{f.name}{element}`"
+              else pure s!"which is inside the argument `{f.name}`"
+          found.modify (·.push s!"ARGUMENT RULE [{pfx}]: {n} reads d.ix at offset {off}, {what}")
+  return (← found.get).toList.eraseDups.toArray
+
 /-- Collect all audit-surface rule violations and exact surface counts for `pfx`. -/
 def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
     (extraAllowed : List Name := []) (failOnDeadImpl : Bool := false)
@@ -1578,6 +1619,7 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
   let reachRoots := dedupNames (auditConsts.toList ++ allPromiseRoots)
   if reachRoots.isEmpty then
     errs := errs.push s!"REACH RULE [{pfx}]: no declarations found under {pfx}.Audit.*"
+  errs := errs ++ (← argumentErrors env pfx auditConsts)
   let (reach, badReach) := walkReach env pfx reachRoots false extraAllowed
   for (a, b) in badReach do
     let err := s!"REACH RULE [{pfx}]: {a} reaches forbidden constant {b}"
@@ -1592,7 +1634,8 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
       errs := errs.push
         s!"AUDIT_VOCAB RULE [{pfx}]: Audit references non-handler Impl definition {n}"
   -- Dead-decl diagnostics (`DEAD IMPL` from Audit reach, `DEAD PROOFS` from `audit_complete`)
-  let deadImpl := filterDeadDecls implUserDecls reach
+  let made := Svm.Arguments.madeExt.getState env
+  let deadImpl := filterDeadDecls (implUserDecls.filter (!made.contains ·)) reach
   let failDead := failOnDeadImpl || (← getOptions).getBool `leanSvm.checker.strictDeadImpl false
   if failDead && !deadImpl.isEmpty then
     errs := errs.push s!"DEAD IMPL RULE [{pfx}]: unreachable Impl declarations {deadImpl}"
