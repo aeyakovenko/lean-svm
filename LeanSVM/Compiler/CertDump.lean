@@ -475,7 +475,8 @@ private def renderSpillCert (name : String) (c : SpillReachability.SpillProgCert
   func s!"{name}Fn_0" c.entry ++
   "".intercalate (helpers.map fun (h, i) => func s!"{name}Fn_{i + 1}" h.2) ++
   s!"def {name}Need : _root_.LeanSVM.Compiler.AllocBound.AllocCert :=\n  " ++
-  fmtCompact 2 s!"⟨{reprStr c.need.entry}, {reprStr c.need.helpers}⟩" ++ "\n\n" ++
+  fmtCompact 2 (s!"⟨{reprStr c.need.entry}, {reprStr c.need.helpers}, " ++
+    s!"{reprStr c.need.entryLoops}, {reprStr c.need.helperLoops}⟩") ++ "\n\n" ++
   s!"def {name} : {r}SpillProgCert where\n" ++
   s!"  frameLo := {reprStr c.frameLo}\n  entry := {name}Fn_0\n  helpers :=\n    " ++
   wrapLines 4 116 ("[" ++ ", ".intercalate (helpers.map fun (h, i) => s!"({reprStr h.1}, {name}Fn_{i + 1})") ++ "]") ++
