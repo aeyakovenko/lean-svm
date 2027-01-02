@@ -727,6 +727,37 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     let (t, q) ← enter parent (path ++ [0, 0, 1]) env' k
     pure (s!"{svm}sysLogComputeUnits >>= fun _u{x} =>\n{t}",
       (s!"refine {lib}node_logUnitsThen {argList []} (fun _ => ?_)") :: q)
+  | .letBind v (.externCall sym args@(_ :: _ :: _ :: _))
+      (.letBind v' (.ctor 0 [.erased, .erased]) (.ret r)) => do
+    let some (act, name, arity) := [("sol_memcpy_", "sysMemcpy", "memcpy", 3),
+      ("sol_memset_", "sysMemset", "memset", 3),
+      ("sol_memcmp_", "sysMemcmp", "memcmp", 4)].lookup sym
+      | fail s!"the syscall {sym}"
+    unless args.length == arity && v' == v && r == v do fail s!"{sym} in another shape"
+    let some vars := args.mapM (fun a => match a with | .var p => some p | _ => none)
+      | fail s!"{sym} with an erased argument"
+    let xs ← vars.mapM (word env)
+    endsWith ".erased" s!"{svm}{act} {" ".intercalate (xs.map (·.1))}"
+      (s!"{lib}node_unitRefusal _root_.rfl " ++
+        s!"({lib}{name}_refusal {" ".intercalate (List.replicate xs.length "_")}) " ++
+        s!"({lib}{name}_call {" ".intercalate (List.replicate xs.length "_")}) {argList (xs.map (·.2))}")
+  | .letBind v (.externCall sym args@(_ :: _ :: _ :: _))
+      (.letBind v' (.ctor 0 [.erased, .erased]) (.cases s ((0, [x, y], k) :: _) none)) => do
+    let some (act, name, arity) := [("sol_memcpy_", "sysMemcpy", "memcpy", 3),
+      ("sol_memset_", "sysMemset", "memset", 3),
+      ("sol_memcmp_", "sysMemcmp", "memcmp", 4)].lookup sym
+      | fail s!"the syscall {sym}"
+    unless args.length == arity && v' == v && s == v do fail s!"{sym} in another shape"
+    let some vars := args.mapM (fun a => match a with | .var p => some p | _ => none)
+      | fail s!"{sym} with an erased argument"
+    let xs ← vars.mapM (word env)
+    let env' := (y, local' .erased) :: (x, local' .erased) :: env
+    let (t, q) ← enter parent (path ++ [0, 0, 1]) env' k
+    pure (s!"{svm}{act} {" ".intercalate (xs.map (·.1))} >>= fun _u{x} =>\n{t}",
+      (s!"refine {lib}node_unitRefusalThen _root_.rfl " ++
+        s!"({lib}{name}_refusal {" ".intercalate (List.replicate xs.length "_")}) " ++
+        s!"({lib}{name}_call {" ".intercalate (List.replicate xs.length "_")}) {argList (xs.map (·.2))} " ++
+        s!"(fun _ => ?_)") :: q)
   | .letBind v (.externCall "sol_set_return_data" [.var a, .var b])
       (.letBind v' (.ctor 0 [.erased, .erased]) (.ret r)) => do
     unless v' == v && r == v do fail "return data set before the end"

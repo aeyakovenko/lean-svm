@@ -353,6 +353,131 @@ theorem node_logUnitsThen {v x y : MonoVar} {args : List MonoAtom} {f : Unit →
   simp only [denote, denoteR, Meaning.R.out, R.bind, hr, rhsR_ctor, R.ofM, atoms, atom, hk, scrutinee,
     denoteAlts, beq_self_eq_true, ↓reduceIte, bindL, Option.map_some]
 
+/-- A unit-returning syscall that can refuse, as the last statement. The syscall the source refuses
+    is one the machine traps on. -/
+theorem node_unitRefusal {sym : String} {act : SolanaM Unit}
+    {args : List MonoAtom} {xs : List MonoVal} {t : UInt64 × UInt64 × UInt64 × UInt64 × UInt64}
+    (hargs : sysArgs xs = some t)
+    (href : ∀ (mc : MonoMach), refusal sym xs mc
+      = match act (SvmState.ofMemMeta mc.mem mc.host) with
+      | .err c s => some (c, ⟨s.mem, s.toMeta⟩)
+      | .ok _ _ => none)
+    (hsem : ∀ (mc : MonoMach),
+      LeanSVM.Compiler.CompileProofs.solanaSyscallSem.call sym t mc.mem mc.host
+      = match act (SvmState.ofMemMeta mc.mem mc.host) with
+      | .ok () s => some (0, s.mem, s.toMeta)
+      | .err _ _ => none)
+    {v : MonoVar} (ha : atoms l args = some xs) :
+    denote m ro call (.letBind v (.externCall sym args)
+        (.letBind v (.ctor 0 [.erased, .erased]) (.ret v))) l J mc
+      = liftStep (fun _ : Unit => .erased) act mc := by
+  have hev : evalAtoms ⟨look l, []⟩ args = atoms l args := atoms_eq (e := ⟨look l, []⟩) (l := l) rfl args
+  have hk : ∀ z : MonoVal, ∀ u : Vars, look ((v, z) :: u) v = some z := fun z u => by simp [look]
+  have href := href mc
+  have hsem := hsem mc
+  cases hs : act (SvmState.ofMemMeta mc.mem mc.host) with
+  | err c s =>
+    rw [hs] at href
+    have hr : denoteRhsR m ro call l (.externCall sym args) mc = some (.refused c ⟨s.mem, s.toMeta⟩) := by
+      simp only [denoteRhsR, ha, href]
+    simp only [denote, denoteR, Meaning.R.out, R.bind, hr, liftStep, hs, Option.map_some, Out.erase]
+  | ok u s =>
+    rw [hs] at href hsem
+    have hr : denoteRhsR m ro call l (.externCall sym args) mc
+        = some (.done (.scalar 0) ⟨s.mem, s.toMeta⟩) := by
+      simp only [denoteRhsR, ha, href, evalRhs, hev, hargs, hsem]
+    simp only [denote, denoteR, Meaning.R.out, R.bind, hr, rhsR_ctor, R.ofM, atoms, atom, hk, liftStep, hs,
+      Option.map_some, Out.erase]
+
+/-- A unit-returning syscall that can refuse, followed by the rest of the function. -/
+theorem node_unitRefusalThen {sym : String} {act : SolanaM Unit}
+    {args : List MonoAtom} {xs : List MonoVal} {t : UInt64 × UInt64 × UInt64 × UInt64 × UInt64}
+    (hargs : sysArgs xs = some t)
+    (href : ∀ (mc : MonoMach), refusal sym xs mc
+      = match act (SvmState.ofMemMeta mc.mem mc.host) with
+      | .err c s => some (c, ⟨s.mem, s.toMeta⟩)
+      | .ok _ _ => none)
+    (hsem : ∀ (mc : MonoMach),
+      LeanSVM.Compiler.CompileProofs.solanaSyscallSem.call sym t mc.mem mc.host
+      = match act (SvmState.ofMemMeta mc.mem mc.host) with
+      | .ok () s => some (0, s.mem, s.toMeta)
+      | .err _ _ => none)
+    {v x y : MonoVar} {f : Unit → SolanaM α}
+    {Rs : List (Nat × List MonoVar × MonoCode)} (ha : atoms l args = some xs)
+    (h : ∀ mc', denote m ro call B
+      ((y, .erased) :: (x, .erased) :: (v, .ctor 0 [.erased, .erased]) :: (v, .scalar 0) :: l) J mc'
+        = liftStep enc (f ()) mc') :
+    denote m ro call (.letBind v (.externCall sym args)
+        (.letBind v (.ctor 0 [.erased, .erased]) (.cases v ((0, [x, y], B) :: Rs) none))) l J mc
+      = liftStep enc (SolanaM.bind act f) mc := by
+  have hev : evalAtoms ⟨look l, []⟩ args = atoms l args := atoms_eq (e := ⟨look l, []⟩) (l := l) rfl args
+  have hk : ∀ z : MonoVal, ∀ u : Vars, look ((v, z) :: u) v = some z := fun z u => by simp [look]
+  have href := href mc
+  have hsem := hsem mc
+  cases hs : act (SvmState.ofMemMeta mc.mem mc.host) with
+  | err c s =>
+    rw [hs] at href
+    have hr : denoteRhsR m ro call l (.externCall sym args) mc = some (.refused c ⟨s.mem, s.toMeta⟩) := by
+      simp only [denoteRhsR, ha, href]
+    simp only [denote, denoteR, Meaning.R.out, R.bind, hr, liftStep, SolanaM.bind, hs, Option.map_some,
+      Out.erase]
+  | ok u s =>
+    rw [hs] at href hsem
+    have hr : denoteRhsR m ro call l (.externCall sym args) mc
+        = some (.done (.scalar 0) ⟨s.mem, s.toMeta⟩) := by
+      simp only [denoteRhsR, ha, href, evalRhs, hev, hargs, hsem]
+    have h' := h ⟨s.mem, s.toMeta⟩
+    have hR : liftStep enc (SolanaM.bind act f) mc = liftStep enc (f ()) ⟨s.mem, s.toMeta⟩ := by
+      simp only [liftStep, SolanaM.bind, hs, SvmState.ofMemMeta_toMeta]
+    rw [hR, ← h']
+    simp only [denote, denoteR, Meaning.R.out, R.bind, hr, rhsR_ctor, R.ofM, atoms, atom, hk, scrutinee,
+      denoteAlts, beq_self_eq_true, ↓reduceIte, bindL, Option.map_some]
+
+theorem memcpy_refusal (dst src len : UInt64) (mc : MonoMach) :
+    refusal "sol_memcpy_" [.scalar dst, .scalar src, .scalar len] mc
+      = match sysMemcpy dst src len (SvmState.ofMemMeta mc.mem mc.host) with
+      | .err c s => some (c, ⟨s.mem, s.toMeta⟩)
+      | .ok _ _ => none := by
+  have hl : refusalSyms.contains "sol_memcpy_" = true := by decide
+  simp only [refusal, hl, Bool.true_eq_false, ite_false]
+  rfl
+
+theorem memcpy_call (dst src len : UInt64) (mc : MonoMach) :
+    LeanSVM.Compiler.CompileProofs.solanaSyscallSem.call "sol_memcpy_" (dst, src, len, 0, 0) mc.mem mc.host
+      = match sysMemcpy dst src len (SvmState.ofMemMeta mc.mem mc.host) with
+      | .ok () s => some (0, s.mem, s.toMeta)
+      | .err _ _ => none := rfl
+
+theorem memset_refusal (dst val len : UInt64) (mc : MonoMach) :
+    refusal "sol_memset_" [.scalar dst, .scalar val, .scalar len] mc
+      = match sysMemset dst val len (SvmState.ofMemMeta mc.mem mc.host) with
+      | .err c s => some (c, ⟨s.mem, s.toMeta⟩)
+      | .ok _ _ => none := by
+  have hl : refusalSyms.contains "sol_memset_" = true := by decide
+  simp only [refusal, hl, Bool.true_eq_false, ite_false]
+  rfl
+
+theorem memset_call (dst val len : UInt64) (mc : MonoMach) :
+    LeanSVM.Compiler.CompileProofs.solanaSyscallSem.call "sol_memset_" (dst, val, len, 0, 0) mc.mem mc.host
+      = match sysMemset dst val len (SvmState.ofMemMeta mc.mem mc.host) with
+      | .ok () s => some (0, s.mem, s.toMeta)
+      | .err _ _ => none := rfl
+
+theorem memcmp_refusal (a b len res : UInt64) (mc : MonoMach) :
+    refusal "sol_memcmp_" [.scalar a, .scalar b, .scalar len, .scalar res] mc
+      = match sysMemcmp a b len res (SvmState.ofMemMeta mc.mem mc.host) with
+      | .err c s => some (c, ⟨s.mem, s.toMeta⟩)
+      | .ok _ _ => none := by
+  have hl : refusalSyms.contains "sol_memcmp_" = true := by decide
+  simp only [refusal, hl, Bool.true_eq_false, ite_false]
+  rfl
+
+theorem memcmp_call (a b len res : UInt64) (mc : MonoMach) :
+    LeanSVM.Compiler.CompileProofs.solanaSyscallSem.call "sol_memcmp_" (a, b, len, res, 0) mc.mem mc.host
+      = match sysMemcmp a b len res (SvmState.ofMemMeta mc.mem mc.host) with
+      | .ok () s => some (0, s.mem, s.toMeta)
+      | .err _ _ => none := rfl
+
 /-- `sol_set_return_data` as the last statement: the syscall the source refuses is one the machine
     traps on. -/
 theorem node_returnData {v : MonoVar} {args : List MonoAtom} {p len : UInt64}
