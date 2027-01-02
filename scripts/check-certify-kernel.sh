@@ -188,6 +188,11 @@ passes "$steps" "$steps.handlerEntry" certifiedElf_so
 passes "$steps" "$steps.sumEntry" certifiedElf_so
 passes "$steps" "$steps.differenceEntry" certifiedElf_so
 refused "$steps" "$steps.productEntry" "FAIL .*no counter found"
+# The step of the counter is a value that a call in the body takes too (lean-svm#340).
+for d in plusOne minusOne oneAlone plusTwice sharedArgs handlerPlusOne; do
+  passes "$steps" "$steps.$d" certifiedElf_so
+done
+passes "$loop" "$loop.climbEntry" certifiedElf_so
 # Types of arguments and results, arithmetic, then loads, stores, `Bool` operations, logs and hashes.
 arith=LeanSVM.Verify.MeaningArithTest
 join=LeanSVM.Verify.MeaningJoinTest

@@ -19,6 +19,9 @@ open LeanSVM.Compiler.LowerSource
 /-- What a lowered variable stands for in the source. -/
 private inductive Value where
   | word (term : String)
+  /-- In a function with a counter: the counter after one step, or the literal `1`. Every block writes the term itself:
+  as a variable of the block it would hide how the counter moved. -/
+  | known (term : String)
   /-- A `UInt8`, `UInt16` or `UInt32`, held zero-extended. -/
   | narrow (bits : Nat) (term : String)
   /-- The outcome of a comparison, as the condition that the source would write. -/
@@ -79,7 +82,7 @@ private def boolWord (term : String) : String := s!"(_root_.LeanSVM.Compiler.Low
 
 /-- What the lowered code holds for a value. -/
 private partial def Value.held : Value → String
-  | .word t => s!".scalar {t}"
+  | .word t | .known t => s!".scalar {t}"
   | .narrow _ t => s!".scalar ({t}).toUInt64"
   | .bool t => s!".scalar {boolWord t}"
   | .cond t => s!".scalar {boolWord s!"(_root_.Decidable.decide ({t}))"}"
@@ -89,14 +92,20 @@ private partial def Value.held : Value → String
   | .erased => ".erased"
   | _ => ".ctor 0 []"
 
-/-- The integers in a value, as terms. -/
+/-- The integers in a value, as terms, without the `known` ones: a block takes no argument for those. -/
 private partial def Value.leaves : Value → List String
   | .word t | .narrow _ t | .bool t | .flag t _ _ | .ignored t => [t]
   | .cond t => [s!"({t})"]
   | .record _ fields _ => fields.flatMap Value.leaves
   | _ => []
 
-/-- A value with a variable of `name` in place of each integer and `Bool`. -/
+/-- The value as a jump passes it: another jump to the same join point may pass another one. -/
+private partial def Value.forget : Value → Value
+  | .known t => .word t
+  | .record tag fields whole => .record tag (fields.map Value.forget) whole
+  | x => x
+
+/-- A value with a variable of `name` in place of each integer and `Bool` that is not `known`. -/
 private partial def Value.abstract (name : String) : Value → Value
   | .word _ => .word name
   | .narrow bits _ => .narrow bits name
@@ -182,7 +191,7 @@ private partial def Value.differ : Value → Value → Option (List (List Nat))
 
 /-- The term of the source for a value of the type `shape`. -/
 private partial def Shape.term : Shape → Value → Option String
-  | .word 64, .word t => some t
+  | .word 64, .word t | .word 64, .known t => some t
   | .word b, .narrow n t => if b = n then some t else none
   | .bool, .bool t => some t
   | .bool, .cond c => some s!"(_root_.Decidable.decide ({c}))"
@@ -293,6 +302,12 @@ private def Measure.term (t : Nat → String) : Measure → String
   | .down i _ => t i
   | .up i (.inl j) => s!"({t j} - {t i})"
   | .up i (.inr n) => s!"(({n} : _root_.UInt64) - {t i})"
+
+/-- The counter after one step. -/
+private def Measure.next (t : Nat → String) : Measure → String
+  | .down i false => s!"({t i} - (1 : _root_.UInt64))"
+  | .down i true => s!"({t i} >>> (1 : _root_.UInt64))"
+  | .up i _ => s!"({t i} + (1 : _root_.UInt64))"
 
 /-- What holds where the function calls itself. -/
 private def Measure.guard (t : Nat → String) : Measure → String
@@ -509,13 +524,14 @@ private def bound (env : Env) (v : MonoVar) : ReadM Bound :=
 
 private def word (env : Env) (v : MonoVar) : ReadM (String × String) := do
   match ← bound env v with
-  | ⟨.word t, p⟩ => pure (t, p)
+  | ⟨.word t, p⟩ | ⟨.known t, p⟩ => pure (t, p)
   | _ => fail s!"variable {v} is not a word"
 
 /-- A variable that holds an integer of the given width. -/
 private def int (bits : Nat) (env : Env) (v : MonoVar) : ReadM (String × String) := do
   match ← bound env v with
-  | ⟨.word t, p⟩ => if bits = 64 then pure (t, p) else fail s!"variable {v} is a word, not {bits} bits"
+  | ⟨.word t, p⟩ | ⟨.known t, p⟩ =>
+    if bits = 64 then pure (t, p) else fail s!"variable {v} is a word, not {bits} bits"
   | ⟨.narrow n t, p⟩ => if bits = n then pure (t, p) else fail s!"variable {v} has {n} bits, not {bits}"
   | _ => fail s!"variable {v} is not an integer"
 
@@ -584,6 +600,16 @@ private def measureVars : ReadM (List MonoVar) := do
   let st ← get
   pure <| ((st.measure.map (·.places)).getD [] |>.filterMap (st.params[·]?)) ++
     (st.premise.bind id).toList
+
+/-- `x` as a `known` value if it is the counter after one step, or a `1`, which may be the one of the step. The compiler
+computes such a value once, so a call in the body of the loop may come between it and the end of the loop. -/
+private def asStep (env : Env) (x : Value) : ReadM Value := do
+  let st ← get
+  let (.word t, some m) := (x, st.measure) | return x
+  let param := fun i => match (st.params[i]?).bind (fun v => env.lookup v) with
+    | some ⟨.word t, _⟩ => t
+    | _ => "_"
+  return if t == "(1 : _root_.UInt64)" || t == m.next param then .known t else x
 
 /-- What `hg` says, given the term of each parameter and, if it is about a counter that was passed
 on, the term of that counter. -/
@@ -1045,7 +1071,7 @@ private partial def jump (env : Env) (j : MonoVar) (args : List MonoAtom) :
       | .var v => do
         let b ← bound env v
         let inside := flags.filterMap fun | i :: rest => if i == n then some rest else none | [] => none
-        pure (b.value.flagAt inside, s!"{lib}atoms_cons {b.proof}")
+        pure (b.value.forget.flagAt inside, s!"{lib}atoms_cons {b.proof}")
       | .erased => pure (Value.erased, s!"{lib}atoms_erased")
       | _ => fail s!"a literal as an argument of the join point {j}"
     let kinds := values.zipIdx.map fun (x, n) => x.1.abstract s!"b{n}"
@@ -1167,6 +1193,7 @@ private partial def appStep (parent : String) (path : List Nat) (env : Env) (v :
 
 private partial def step (parent : String) (path : List Nat) (env : Env) (v : MonoVar) (x : Value)
     (rule : String) (b : MonoCode) : ReadM (String × List String) := do
+  let x ← asStep env x
   let (t, p) ← read parent (path ++ [0]) ((v, local' x) :: env) b
   pure (t, s!"refine {lib}{rule} ?_" :: p)
 

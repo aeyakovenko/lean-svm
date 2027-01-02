@@ -116,6 +116,55 @@ decreasing_by
 @[noinline] def stampEach (base off n : UInt64) : SolanaM Unit :=
   StepLoop.steps (fun j => stamp base j off) 0 n
 
+/-- The next counter is stored in the body too, so the compiler computes it once, before the store (lean-svm#340). Here
+it is read again after a join, which gets the `1` from one side only. -/
+@[noinline] def climb (base i n : UInt64) : SolanaM Unit := do
+  if _h : i < n then
+    storeU64 base 16 (i + 1)
+    let x ← loadU64 base
+    let y := if x == 7 then 1 else x
+    storeU64 base 24 y
+    climb base (i + 1) n
+  else return ()
+termination_by (n - i).toNat
+decreasing_by
+  all_goals
+    rw [UInt64.lt_iff_toNat_lt] at _h
+    have hn := n.toNat_lt
+    have h1 : (i + 1).toNat = i.toNat + 1 := by rw [UInt64.toNat_add, UInt64.toNat_one]; omega
+    rw [UInt64.toNat_sub_of_le _ _ (by rw [UInt64.le_iff_toNat_le]; omega),
+      UInt64.toNat_sub_of_le _ _ (by rw [UInt64.le_iff_toNat_le]; omega), h1]
+    omega
+
+@[noinline] def sink (base n : UInt64) : SolanaM Unit := do
+  if _h : n = 0 then return ()
+  else
+    storeU64 base 16 (n - 1)
+    sink base (n - 1)
+termination_by n.toNat
+decreasing_by
+  have h0 : n.toNat ≠ 0 := fun e => _h (UInt64.toNat_inj.mp e)
+  rw [UInt64.toNat_sub_of_le _ _ (by rw [UInt64.le_iff_toNat_le, UInt64.toNat_one]; omega), UInt64.toNat_one]
+  omega
+
+@[noinline] def halve (base bit : UInt64) : SolanaM Unit := do
+  if _h : bit = 0 then return ()
+  else
+    storeU64 base 24 (bit >>> 1)
+    halve base (bit >>> 1)
+termination_by bit.toNat
+decreasing_by
+  have h0 : bit.toNat ≠ 0 := fun e => _h (UInt64.toNat_inj.mp e)
+  rw [UInt64.toNat_shiftRight]
+  simp only [UInt64.reduceToNat, Nat.reduceMod, Nat.shiftRight_eq_div_pow, Nat.pow_one]
+  omega
+
+def climbEntry (input : Ptr) : SolanaM Unit := do
+  let n ← loadU64 input
+  climb input 0 n
+  sink input n
+  halve input n
+
 /-- Two words, as a structure. -/
 structure Pair where
   (low high : UInt64)
