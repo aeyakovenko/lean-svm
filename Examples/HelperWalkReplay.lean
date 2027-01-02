@@ -483,6 +483,23 @@ def callerBoxSlotsShapeEntrypoint (input : Ptr) : SolanaM Unit := do
   storeU64 box2 8 acc2
   validateBoxedPairHelper box2 progId 0x4C525647
 
+/-- `--check-spill` must refuse this: the second store to word 0 overwrites half of the account pointer there, so
+    the pointer that the helper loads back is not known to point into the input. -/
+def callerBoxOverwrittenEntrypoint (input : Ptr) : SolanaM Unit := do
+  let (n, acc0, ix, progId) ← Input.parseIxOnly input
+  let _ ← skipAccountsStepLoop acc0 n
+  SolanaM.require (n >= 2 && ix.len >= 32) Err.invalidInstructionData
+  let acc1 ← skipOneStep acc0
+  let dup0 ← loadU8 acc0 0
+  SolanaM.require (dup0 == 255) 200
+  let dup1 ← loadU8 acc1 0
+  SolanaM.require (dup1 == 255) 200
+  let box ← stackAlloc 16
+  storeU64 box 0 acc0
+  storeU64 box 8 acc1
+  storeU32 box 4 2
+  validateBoxedPairHelper box progId 0x4C525647
+
 /-- Non-inlined 32-byte data-write helper (`LeanSVM.pubkeyCopy` shape), invoked across
     caller stack buffers, `acc0` non-header `inputPtr` offsets, and `accWalkOff` body offsets. -/
 @[noinline] def copyPubkeyHelper (dst src : Ptr) : SolanaM Unit := do

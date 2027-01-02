@@ -102,10 +102,12 @@ def SpillEnv.scrubWalk (env : SpillEnv) : SpillEnv :=
 def StackSlotModels (sp frameLo : Int) (ws : SpillWalkSpec) (st : IRState) (off : Int) (sv : SpillVal) : Prop :=
   0x200000000 ≤ sp + off ∧ sp + off + 8 ≤ 0x400000000 ∧ sv.isWalkIdxFree = true ∧
   sv.ModelsWalk ws 0 sp frameLo (loadBytes st.mem (UInt64.ofNat (sp + off).toNat) .b8)
+/-- The word at `off` behind the pointer in `r` is a word of a calling frame or of a buffer of `alloc`. -/
 def BoxSlotModels (sp frameLo : Int) (ws : SpillWalkSpec) (st : IRState)
     (r : VReg) (off : Int) (sv : SpillVal) : Prop :=
   0 ≤ off ∧ 0x200000000 ≤ ((st.vregs r).toNat : Int) + off ∧
-  ((st.vregs r).toNat : Int) + off + 8 ≤ sp - 4096 ∧
+  (((st.vregs r).toNat : Int) + off + 8 ≤ sp - 4096 ∨
+    (framesEnd ≤ ((st.vregs r).toNat : Int) + off ∧ ((st.vregs r).toNat : Int) + off + 8 ≤ 0x20003FFF8)) ∧
   ((st.vregs r).toNat : Int) + off + 8 ≤ 0x400000000 ∧ sv.isWalkIdxFree = true ∧
   sv.ModelsWalk ws 0 sp frameLo (loadBytes st.mem (st.vregs r + UInt64.ofNat off.toNat) .b8)
 def SpillEnvExtra (sp frameLo : Int) (env : SpillEnv) (st : IRState) (ws : SpillWalkSpec) : Prop :=
@@ -3638,14 +3640,31 @@ def storeDstAboveAccLo (dst : SpillVal) (n : Nat) : Bool :=
 def stackSlotsAfterStore (slots : List (Int × SpillVal)) (dst : SpillVal) (sz : MemSize) :
     List (Int × SpillVal) :=
   if storeDstAboveAccLo dst (rodataStride sz) then slots else []
-def boxSlotsAfterStore (slots : List (VReg × Int × SpillVal)) (dst : SpillVal) (sz : MemSize) :
-    List (VReg × Int × SpillVal) :=
-  if storeDstAboveAccLo dst (rodataStride sz) then slots else []
+private def pointsIntoInput (v : SpillVal) : Bool :=
+  match spillAddr v with
+  | .inputPtr .. | .accWalk .. | .accWalkOff .. => true
+  | _ => false
+/-- The box slots after a store of `val` at `off` behind `base`; `dst` is that address. A store into a buffer of
+`alloc` records a pointer into the input and keeps only words behind the same base that it does not touch. -/
+def boxSlotsAfterStore (slots : List (VReg × Int × SpillVal)) (dst : SpillVal) (sz : MemSize)
+    (base : VReg) (off : Int16) (val : SpillVal) : List (VReg × Int × SpillVal) :=
+  let o := off.toInt
+  let n : Int := rodataStride sz
+  if storeDstAboveAccLo dst (rodataStride sz) then slots else
+  match dst with
+  | .regionPtr _ _ l h =>
+      if 0 ≤ o && framesEnd ≤ 0x200001000 + l && h + n ≤ regionTop then
+        let kept := slots.filter fun bs => bs.1 == base && decide (bs.2.1 + 8 ≤ o ∨ o + n ≤ bs.2.1)
+        if sz == .b8 && pointsIntoInput val && val.isWalkIdxFree && !val.isCallerBox then
+          (base, o, val) :: kept
+        else kept
+      else []
+  | _ => []
 def boxSlotsAfterStoreStack (spLo spHi : Int) (slots : List (VReg × Int × SpillVal))
     (off : Int16) (sz : MemSize) : List (VReg × Int × SpillVal) :=
   let o := off.toInt
   let n : Int := rodataStride sz
-  if -4096 ≤ o && 0 ≤ spLo + o && spHi + o + n ≤ 2 ^ 64 then slots else []
+  if -4096 ≤ o && 0 ≤ spLo + o && spHi + o + n ≤ framesEnd then slots else []
 def lookupStackSlot (slots : List (Int × SpillVal)) (dst : SpillVal) : Option SpillVal :=
   match spillAddr dst with
   | .stackPtr _ _ l h => if l == h then (slots.find? fun sl => sl.1 == l).map Prod.snd else none
@@ -3876,11 +3895,17 @@ def spillStmtEnvRange (spLo spHi frameLo : Int) (stackAllocBytes : Nat) (env : S
       let e := env.set d .unknown
       if useWalk then ⟨e.entries, e.affRels, [], []⟩ else e
   | .syscall none _ _ => if useWalk then ⟨env.entries, env.affRels, [], []⟩ else env
-  | .store sz b o _ | .storeImm sz b o _ =>
+  | .store sz b o v =>
       if useWalk then
         let dst := spillShiftAddrRange spLo spHi (env.get b) o
         ⟨env.entries, env.affRels, stackSlotsAfterStore env.stackSlots dst sz,
-          boxSlotsAfterStore env.boxSlots dst sz⟩
+          boxSlotsAfterStore env.boxSlots dst sz b o (env.get v)⟩
+      else env
+  | .storeImm sz b o _ =>
+      if useWalk then
+        let dst := spillShiftAddrRange spLo spHi (env.get b) o
+        ⟨env.entries, env.affRels, stackSlotsAfterStore env.stackSlots dst sz,
+          boxSlotsAfterStore env.boxSlots dst sz b o .unknown⟩
       else env
   | .storeStack sz o v =>
       if useWalk then
@@ -4236,24 +4261,87 @@ private theorem stackSlotsAfterStore_sound {ws : SpillWalkSpec} {k : Nat} {sp fr
   · cases hSl
 
 private theorem boxSlotsAfterStore_sound {ws : SpillWalkSpec} {k : Nat} {sp frameLo : Int}
-    {slots : List (VReg × Int × SpillVal)} {dst : SpillVal} {addr val : UInt64} {sz : MemSize} {st : IRState}
-    (hDst : dst.ModelsWalk ws k sp frameLo addr)
+    {slots : List (VReg × Int × SpillVal)} {dst sv : SpillVal} {val : UInt64} {sz : MemSize} {st : IRState}
+    {base : VReg} {off : Int16}
+    (hDst : dst.ModelsWalk ws k sp frameLo (st.vregs base + signExt16 off))
+    (hVal : sv.ModelsWalk ws k sp frameLo val)
     (hSlots : ∀ bs ∈ slots, BoxSlotModels sp frameLo ws st bs.1 bs.2.1 bs.2.2) :
-    ∀ bs ∈ boxSlotsAfterStore slots dst sz,
-      BoxSlotModels sp frameLo ws (st.setMem (storeBytes st.mem addr sz val)) bs.1 bs.2.1 bs.2.2 := by
-  intro bs hBs
-  unfold boxSlotsAfterStore at hBs
-  split at hBs
-  · rename_i hAb
-    have hGe := storeDstAboveAccLo_bounds hDst hAb
+    ∀ bs ∈ boxSlotsAfterStore slots dst sz base off sv,
+      BoxSlotModels sp frameLo ws (st.setMem (storeBytes st.mem (st.vregs base + signExt16 off) sz val))
+        bs.1 bs.2.1 bs.2.2 := by
+  have hSz : rodataStride sz = ProgramRefinement.memSizeNat sz := by
+    cases sz
+    all_goals rfl
+  have keep : ∀ bs ∈ slots,
+      ((st.vregs bs.1).toNat : Int) + bs.2.1 + 8 ≤ ((st.vregs base + signExt16 off).toNat : Int) ∨
+        ((st.vregs base + signExt16 off).toNat : Int) + ProgramRefinement.memSizeNat sz ≤
+          ((st.vregs bs.1).toNat : Int) + bs.2.1 →
+      (st.vregs base + signExt16 off).toNat + ProgramRefinement.memSizeNat sz ≤ 2 ^ 64 →
+      BoxSlotModels sp frameLo ws (st.setMem (storeBytes st.mem (st.vregs base + signExt16 off) sz val))
+        bs.1 bs.2.1 bs.2.2 := by
+    intro bs hBs apart room
     rcases hSlots bs hBs with ⟨hO, hLo, hSpB, hAccB, hFree, hM⟩
     refine ⟨hO, hLo, hSpB, hAccB, hFree, ?_⟩
     have hBase : (st.vregs bs.1 + UInt64.ofNat bs.2.1.toNat).toNat = (st.vregs bs.1).toNat + bs.2.1.toNat := by
       rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
-    have hEq := loadBytes_storeBytes_disjoint_b8 st.mem addr (st.vregs bs.1 + UInt64.ofNat bs.2.1.toNat) sz val
-      (by omega) (by omega) (Or.inl (by omega))
+    have hEq := loadBytes_storeBytes_disjoint_b8 st.mem (st.vregs base + signExt16 off)
+      (st.vregs bs.1 + UInt64.ofNat bs.2.1.toNat) sz val (by omega) (by omega) (by omega)
     simpa [IRState.setMem, hEq] using hM
-  · cases hBs
+  intro bs hBs
+  unfold boxSlotsAfterStore at hBs
+  dsimp only at hBs
+  split at hBs
+  · rename_i hAb
+    have hGe := storeDstAboveAccLo_bounds hDst hAb
+    have hB := (hSlots bs hBs).2.2.2.1
+    exact keep bs hBs (Or.inl (by omega)) hGe.2
+  · split at hBs
+    · rename_i bl bh l h _
+      split at hBs
+      · rename_i hC
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at hC
+        have hTop : regionTop = 0x3EFF8 := rfl
+        have hR : SpillVal.Models sp frameLo (.regionPtr bl bh l h) (st.vregs base + signExt16 off) := hDst
+        simp only [SpillVal.Models, spillAddr] at hR
+        have hOff := signExt16_of_nonneg off hC.1.1
+        have hOffLt := off.toInt_lt
+        have hAddr : ((st.vregs base + signExt16 off).toNat : Int) = (st.vregs base).toNat + off.toInt := by
+          have hv := (st.vregs base).toNat_lt
+          have e : (st.vregs base + signExt16 off).toNat = ((st.vregs base).toNat + off.toInt.toNat) % 2 ^ 64 := by
+            rw [hOff, UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (a := off.toInt.toNat) (by omega)]
+          omega
+        have hKept : ∀ bs ∈ slots.filter (fun bs => bs.1 == base &&
+              decide (bs.2.1 + 8 ≤ off.toInt ∨ off.toInt + (rodataStride sz : Int) ≤ bs.2.1)),
+            BoxSlotModels sp frameLo ws (st.setMem (storeBytes st.mem (st.vregs base + signExt16 off) sz val))
+              bs.1 bs.2.1 bs.2.2 := by
+          intro bs hIn
+          simp only [List.mem_filter, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hIn
+          refine keep bs hIn.1 ?_ (by omega)
+          rw [hIn.2.1]
+          omega
+        split at hBs
+        · rename_i hV
+          simp only [Bool.and_eq_true] at hV
+          obtain ⟨⟨⟨hSzB8, _⟩, hFree⟩, _⟩ := hV
+          have hSzEq : sz = .b8 := by
+            cases sz
+            all_goals first | rfl | exact Bool.noConfusion hSzB8
+          subst hSzEq
+          rcases List.mem_cons.mp hBs with rfl | hIn
+          · have hN : rodataStride .b8 = 8 := rfl
+            refine ⟨hC.1.1, ?_, Or.inr ?_, ?_, hFree, ?_⟩
+            · dsimp only [IRState.setMem]
+              omega
+            · dsimp only [IRState.setMem]
+              omega
+            · dsimp only [IRState.setMem]
+              omega
+            · simp only [IRState.setMem, ← hOff, Proofs.loadBytes_storeBytes_b8_same]
+              exact modelsWalk_k_indep hFree hVal
+          · exact hKept bs hIn
+        · exact hKept bs hBs
+      · cases hBs
+    · cases hBs
 
 private theorem boxSlotsAfterStoreStack_sound {ws : SpillWalkSpec}
     {sp spLo spHi frameLo : Int} {slots : List (VReg × Int × SpillVal)} {off : Int16} {sz : MemSize}
@@ -4283,7 +4371,7 @@ private theorem boxSlotsAfterStoreStack_sound {ws : SpillWalkSpec}
     have hBase : (st.vregs bs.1 + UInt64.ofNat bs.2.1.toNat).toNat = (st.vregs bs.1).toNat + bs.2.1.toNat := by
       rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
     have hEq := loadBytes_storeBytes_disjoint_b8 st.mem (st.stackPtr + signExt16 off)
-      (st.vregs bs.1 + UInt64.ofNat bs.2.1.toNat) sz cv (by omega) (by omega) (Or.inl (by omega))
+      (st.vregs bs.1 + UInt64.ofNat bs.2.1.toNat) sz cv (by omega) (by omega) (by omega)
     simpa [IRState.setMem, hEq] using hM
   · cases hBs
 
@@ -4410,7 +4498,8 @@ private theorem spillStorePreservesHeader_body_sound {ws : SpillWalkSpec} {k : N
   | _ => exact Bool.noConfusion hBody
 private theorem spillTransfer_store_walk_sound {ws : SpillWalkSpec} {k : Nat} {sp spLo spHi frameLo : Int}
     {preEnv : SpillEnv} {st : IRState} {sz : MemSize} {base : VReg} {off : Int16} {val : UInt64}
-    {accClean : Bool} {k? : Option Nat}
+    {sv : SpillVal} {accClean : Bool} {k? : Option Nat}
+    (hVal : sv.ModelsWalk ws k sp frameLo val)
     (hKEq : match k? with | none => True | some k0 => k = k0)
     (hLo : spLo ≤ sp) (hHi : sp ≤ spHi) (hSp : (st.stackPtr.toNat : Int) = sp)
     (hMem : accClean = true → ∀ a : UInt64, IsWalkHeaderByte ws a → st.mem a = ws.initMem a)
@@ -4420,13 +4509,13 @@ private theorem spillTransfer_store_walk_sound {ws : SpillWalkSpec} {k : Nat} {s
     let pres := spillStorePreservesHeader spHi preEnv dst (rodataStride sz)
     SpillEnvModels sp frameLo
       ⟨preEnv.entries, preEnv.affRels, stackSlotsAfterStore preEnv.stackSlots dst sz,
-        boxSlotsAfterStore preEnv.boxSlots dst sz⟩
+        boxSlotsAfterStore preEnv.boxSlots dst sz base off sv⟩
       (st.setMem (storeBytes st.mem (st.vregs base + signExt16 off) sz val)) (some ws)
       (accClean && pres) k? := by
   have hSh := spillShiftAddrRange_sound_walk ws k sp spLo spHi frameLo (preEnv.get base)
     (st.vregs base) off hLo hHi (hRegs base)
   refine ⟨hSp, ?_,
-    ⟨hExtra.1, stackSlotsAfterStore_sound hSh hExtra.2.1, boxSlotsAfterStore_sound hSh hExtra.2.2⟩,
+    ⟨hExtra.1, stackSlotsAfterStore_sound hSh hExtra.2.1, boxSlotsAfterStore_sound hSh hVal hExtra.2.2⟩,
     k, hKEq, hk, hRegs⟩
   intro hC
   obtain ⟨hc, hPres⟩ := Bool.and_eq_true _ _ |>.mp hC
@@ -5614,9 +5703,9 @@ theorem spillTransferRange_sound_walk (sp spLo spHi frameLo : Int) (stackAllocBy
                               omega
                             · exact trivial
     · rw [← hEval]
-      exact spillTransfer_store_walk_sound hKEq hLo hHi hSp hMem hExtra hk hRegs
+      exact spillTransfer_store_walk_sound (hRegs _) hKEq hLo hHi hSp hMem hExtra hk hRegs
     · rw [← hEval]
-      exact spillTransfer_store_walk_sound hKEq hLo hHi hSp hMem hExtra hk hRegs
+      exact spillTransfer_store_walk_sound (sv := .unknown) trivial hKEq hLo hHi hSp hMem hExtra hk hRegs
     · exact hEval ▸ spillEnvModels_set_walk ws k sp frameLo preEnv st _ _ _ accClean hKEq
         hSp hMem hExtra hk hRegs trivial
     · rename_i sz off val
