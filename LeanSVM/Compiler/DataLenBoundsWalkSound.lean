@@ -277,14 +277,18 @@ theorem step_preserves_env {layout : DataLenLayout} {numSlots curRank : Nat}
     (hEnv : DataLenEnvHolds layout env st)
     (hRo : st.rodataBase = layout.rodataBase)
     (hStkLo : 65536 ≤ st.stackPtr.toNat)
-    (hStkHi : st.stackPtr.toNat + 66560 ≤ ACC_MEM_LO.toNat)
+    (hStkHi : st.stackPtr.toNat + 66560 ≤ stackCell.toNat)
+    (hAlloc : ∀ d size, s = .alloc d size →
+      (st1.vregs d).toNat + size.toInt.toNat ≤ stackCell.toNat)
     (hChk : checkAndStepStmt numSlots curRank helpers helperCerts env s = some env1)
     (hEval : evalIRStmt s st = some st1) :
     StmtAccessInBounds (layout.liveRegions st.mem) st s ∧
     DataLenEnvHolds layout env1 st1 ∧
     st1.stackPtr = st.stackPtr ∧
     st1.rodataBase = st.rodataBase ∧
-    layout.HeadersAgree st.mem st1.mem := by
+    layout.HeadersAgree st.mem st1.mem ∧
+    ((∀ d size, s ≠ .alloc d size) →
+      loadBytes st1.mem stackCell .b8 = loadBytes st.mem stackCell .b8) := by
   unfold checkAndStepStmt at hChk
   cases hCore : checkAndStepStmtCore numSlots curRank helpers helperCerts env s with
   | none =>
@@ -294,7 +298,7 @@ theorem step_preserves_env {layout : DataLenLayout} {numSlots curRank : Nat}
     rw [hCore] at hChk
     cases hChk
     have ⟨hAcc, hEnv', hSp, hRoX, hHa⟩ :=
-      step_preserves_env_core hNum hEnv hRo hStkLo hStkHi hCore hEval
+      step_preserves_env_core hNum hEnv hRo hStkLo hStkHi hAlloc hCore hEval
     refine ⟨hAcc, ?_, hSp, hRoX, hHa⟩
     cases s with
     | load sz d base off =>

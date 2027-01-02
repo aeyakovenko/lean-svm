@@ -107,6 +107,7 @@ import LeanSVM.Verify.TransactionVaultRunTest
 import LeanSVM.Compiler.DataLenBoundsVCTest
 import LeanSVM.Compiler.DataLenBoundsCpiTest
 import LeanSVM.Compiler.DataLenBoundsIxTest
+import LeanSVM.Compiler.DataLenBoundsAllocTest
 import Examples.CounterReadBounds
 import Examples.TwoAccountReadBounds
 import LeanSVM.Compiler.SpillTransferTest

@@ -201,7 +201,8 @@ private theorem ixInput_valid :
     hInputPtr := rfl
     hRodata := rfl
     hStackLo := by decide
-    hStackHi := by decide }
+    hStackHi := by decide
+    hStackZero := by decide }
 
 /-- The `ix[0]` load is reached, and `checkDataLenBounds_ix_loads_ix` places it inside `ix`. -/
 theorem param_reaches_ix_load :
@@ -262,6 +263,7 @@ private theorem walkInput_valid :
     hRodata := rfl
     hStackLo := by decide
     hStackHi := by decide
+    hStackZero := by decide
     hStdAbi := by decide }
 
 /-- Same on the one-argument entry: the walk from `input + 8` reaches the `ix[0]` load. -/

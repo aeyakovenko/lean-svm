@@ -102,7 +102,7 @@ A theorem with premises that nothing satisfies says nothing. Look for the witnes
   ([`Svm/Chain.lean`](LeanSVM/Svm/Chain.lean)) in place of `CertifiedElf`.
 - `--certify` runs its checks as native code and the kernel checks nothing about that one program.
 - The read-bounds check (`--require-read-bounds`, and a status line of `certify`) is an additional check and no part of
-  `CertifiedElf`. It does not cover programs with a stack buffer: it refuses them.
+  `CertifiedElf`. It refuses programs that hash, copy or compare memory, or derive an address, by a host call.
 - A `build` without `--certify` also runs a peephole pass that nothing checks.
 - Compute units, the size of the transaction, and whether the deployed bytes are these bytes and stay so (compare them, below).
 - A program that overwrites the owner, lamports or data of a program account in its own input before a call and

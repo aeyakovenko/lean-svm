@@ -511,6 +511,45 @@ theorem Sound.callTagWord {p : Program} {cert : AllocCert} {ir : IRState} {t w l
   rw [IRState.setVReg_ne _ _ _ _ out.2, IRState.setVReg_ne _ _ _ _ out.1]
   rfl
 
+/-- Before the statements `ss` of a block that was entered with the registers `start`: what is known, and that after
+`ss` it is `last`. -/
+def SoundFrom (p : Program) (cert : AllocCert) (start : VReg → UInt64) (last : Known) (ρ : VReg → UInt64)
+    (ss : List Stmt) : Prop :=
+  ∃ v k, Holds v k ρ ∧ Made k ∧ callsOk p cert k ss = true ∧ (∀ r, v (.head r) = start r) ∧ k.run ss = last
+
+theorem SoundFrom.sound {p : Program} {cert : AllocCert} {start ρ : VReg → UInt64} {last : Known} {ss : List Stmt}
+    (h : SoundFrom p cert start last ρ ss) : Sound p cert ρ ss := by
+  obtain ⟨v, k, holds, made, calls, _⟩ := h
+  exact ⟨v, k, holds, made, calls⟩
+
+theorem SoundFrom.step {p : Program} {cert : AllocCert} {start ρ ρ' : VReg → UInt64} {last : Known} {s : Stmt}
+    {ss : List Stmt} (h : SoundFrom p cert start last ρ (s :: ss)) (other : ∀ r, r ∉ s.defRegs → ρ' r = ρ r)
+    (value : ∀ v (k : Known), Holds v k ρ → ∀ x, written k.regs s = some x → ∀ d ∈ s.defRegs, ρ' d = x.eval v)
+    (small : ∀ n, loadMost s = some n → ∀ d ∈ s.defRegs, (ρ' d).toNat ≤ n) : SoundFrom p cert start last ρ' ss := by
+  obtain ⟨v, k, holds, made, calls, heads, run⟩ := h
+  obtain ⟨v', holds', made', same⟩ := step_holds holds made other (value v k holds) small
+  simp only [callsOk, Bool.and_eq_true] at calls
+  exact ⟨v', _, holds', made', calls.2, fun r => (same r).trans (heads r), run⟩
+
+theorem SoundFrom.plain {p : Program} {cert : AllocCert} {start : VReg → UInt64} {last : Known} {ir ir' : IRState}
+    {s : Stmt} {ss : List Stmt} (h : SoundFrom p cert start last ir.vregs (s :: ss))
+    (run : evalIRStmt s ir = some ir') : SoundFrom p cert start last ir'.vregs ss := by
+  refine h.step ?_ (fun v k holds => (plain_effect holds run).2) (fun n most => load_small most run)
+  obtain ⟨v, k, holds, _⟩ := h
+  exact (plain_effect holds run).1
+
+/-- `s` calls the helper `name` with `args`. -/
+inductive Calls (name : String) (args : Array VReg) : Stmt → Prop
+  | one (dst : Option VReg) : Calls name args (.call dst name args)
+  | two (t w : VReg) : Calls name args (.callTagWord t w name args)
+
+/-- After a call, which leaves the registers alone that it does not define. -/
+theorem SoundFrom.call {p : Program} {cert : AllocCert} {start ρ ρ' : VReg → UInt64} {last : Known} {name args s}
+    {ss : List Stmt} (h : SoundFrom p cert start last ρ (s :: ss)) (call : Calls name args s)
+    (other : ∀ r, r ∉ s.defRegs → ρ' r = ρ r) : SoundFrom p cert start last ρ' ss := by
+  cases call
+  all_goals exact h.step other (fun _ _ _ _ eq => nomatch eq) (fun _ eq => nomatch eq)
+
 /-- The registers at the end of a block. -/
 theorem run_holds {p : Program} {σ : Type} (sys : IRSyscallSem σ) (fuel : Nat) :
     ∀ (ss : List Stmt) {v : Vals} {k : Known} {ir ir' : IRState} {env env' : σ}, Holds v k ir.vregs → Made k →
@@ -926,18 +965,22 @@ theorem plain_calls {p : Program} {cert : AllocCert} (none_ : cert.helperLoops =
     simp only [callsOk, plain_calls none_ _ ss, Bool.and_true]
     split <;> first | exact this _ _ | rfl
 
+theorem inside_of_fits {loops : Loops} {need : Array Nat} {bid : BlockId} {ρ : VReg → UInt64}
+    (fits : needAt loops need bid ρ < 2 ^ 64) : InRanges (atBlock loops bid).ranges ρ :=
+  Decidable.byContradiction fun no => by
+    rw [needAt, if_neg no] at fits
+    exact absurd fits (Nat.lt_irrefl _)
+
 /-- The certificate at the head of a block. -/
 theorem table_block {p cert f need loops bid b} {ρ : VReg → UInt64} (h : Table p cert f need loops)
     (find : findBlock? f.blocks.toList bid = some b) (fits : needAt loops need bid ρ < 2 ^ 64) :
     b.stmts.toList.all (stmtOk p) = true ∧ stmtsBytes cert b.stmts.toList ≤ needAt loops need bid ρ ∧
-      Sound p cert ρ b.stmts.toList := by
+      SoundFrom p cert ρ ((startOf (atBlock loops bid).ranges).run b.stmts.toList) ρ b.stmts.toList := by
   have mem : b ∈ f.blocks.toList := List.mem_of_find?_eq_some find
   have id : b.id = bid := by
     have := List.find?_some find
     simpa using this
-  have inside : InRanges (atBlock loops bid).ranges ρ := Decidable.byContradiction fun no => by
-    rw [needAt, if_neg no] at fits
-    exact absurd fits (Nat.lt_irrefl _)
+  have inside := inside_of_fits fits
   rw [needAt, if_pos inside]
   obtain ⟨holds, made⟩ := start_holds inside
   unfold Table checkFunc at h
@@ -947,36 +990,33 @@ theorem table_block {p cert f need loops bid b} {ρ : VReg → UInt64} (h : Tabl
     have := List.all_eq_true.mp h b mem
     simp only [Bool.and_eq_true, decide_eq_true_eq, blockNeed, id] at this
     simp only [Bool.and_eq_true, List.isEmpty_iff] at plain
-    exact ⟨this.1, by omega, _, _, holds, made, plain_calls plain.2 _ _⟩
+    exact ⟨this.1, by omega, _, _, holds, made, plain_calls plain.2 _ _, fun _ => rfl, rfl⟩
   · simp only [checkLoops, Bool.and_eq_true] at h
     have := List.all_eq_true.mp h.2 b mem
     simp only [Bool.and_eq_true, decide_eq_true_eq, needTable_get, id] at this
-    exact ⟨this.1.1.1, by omega, _, _, holds, made, this.1.1.2⟩
+    exact ⟨this.1.1.1, by omega, _, _, holds, made, this.1.1.2, fun _ => rfl, rfl⟩
 
-/-- A whole block: its statements, then a jump. -/
-theorem table_jump {p cert f need loops bid b} (h : Table p cert f need loops)
-    (find : findBlock? f.blocks.toList bid = some b) {σ : Type} {sys : IRSyscallSem σ} {fuel : Nat}
-    {ir ir1 : IRState} {env env1 : σ} (fits : needAt loops need bid ir.vregs < 2 ^ 64)
-    (body : evalIRProgBlocks.evalIRProgStmts p sys fuel b.stmts.toList ir env = some (ir1, env1))
+/-- A jump at the end of a block that was entered with the registers `start`. -/
+theorem table_leave {p cert f need loops bid b} (h : Table p cert f need loops)
+    (find : findBlock? f.blocks.toList bid = some b) {start : VReg → UInt64} {ir1 : IRState} {v : Vals}
+    (fits : needAt loops need bid start < 2 ^ 64)
+    (endHolds : Holds v ((startOf (atBlock loops bid).ranges).run b.stmts.toList) ir1.vregs)
+    (heads : ∀ r, v (.head r) = start r)
     {tgt args tb} (jump : evalIRTerm b.term ir1 = .jump tgt args) (findT : findBlock? f.blocks.toList tgt = some tb)
     (arity : args.size = tb.params.size) :
     stmtsBytes cert b.stmts.toList + needAt loops need tgt (LowerProofs.bindBlockParams tb.params args ir1).vregs ≤
-      needAt loops need bid ir.vregs := by
+      needAt loops need bid start := by
   have mem : b ∈ f.blocks.toList := List.mem_of_find?_eq_some find
   have id : b.id = bid := by
     have := List.find?_some find
     simpa using this
-  have inside : InRanges (atBlock loops bid).ranges ir.vregs := Decidable.byContradiction fun no => by
-    rw [needAt, if_neg no] at fits
-    exact absurd fits (Nat.lt_irrefl _)
-  obtain ⟨holds, made⟩ := start_holds inside
-  obtain ⟨v, endHolds, heads⟩ := run_holds sys fuel _ holds made body
+  have inside := inside_of_fits fits
   have plainTarget : atBlock loops tgt = ⟨[], []⟩ → needAt loops need tgt
       (LowerProofs.bindBlockParams tb.params args ir1).vregs = need.getD tgt 0 := by
     intro eq
     rw [needAt, eq]
     exact if_pos fun r mem => nomatch mem
-  rw [show needAt loops need bid ir.vregs = _ from if_pos inside]
+  rw [show needAt loops need bid start = _ from if_pos inside]
   unfold Table checkFunc at h
   split at h
   · rename_i plain
@@ -1017,12 +1057,25 @@ theorem table_jump {p cert f need loops bid b} (h : Table p cert f need loops)
         w.eval v = (LowerProofs.bindBlockParams tb.params args ir1).vregs r := fun r =>
       passed_bind endHolds ir1 (by simpa using arity) ok.1 fun _ => rfl
     have target := ranges_of_ok facts (fun r _ => is r.reg) ok.2
-    have take := settle_take facts (ρ := ir.vregs) heads is (atBlock loops tgt).turns (atBlock loops bid).turns
+    have take := settle_take facts (ρ := start) heads is (atBlock loops tgt).turns (atBlock loops bid).turns
     injection eq with eq
     rw [eq] at take
     dsimp only at take
     rw [show needAt loops need tgt (LowerProofs.bindBlockParams tb.params args ir1).vregs = _ from if_pos target]
     omega
+
+/-- A whole block: its statements, then a jump. -/
+theorem table_jump {p cert f need loops bid b} (h : Table p cert f need loops)
+    (find : findBlock? f.blocks.toList bid = some b) {σ : Type} {sys : IRSyscallSem σ} {fuel : Nat}
+    {ir ir1 : IRState} {env env1 : σ} (fits : needAt loops need bid ir.vregs < 2 ^ 64)
+    (body : evalIRProgBlocks.evalIRProgStmts p sys fuel b.stmts.toList ir env = some (ir1, env1))
+    {tgt args tb} (jump : evalIRTerm b.term ir1 = .jump tgt args) (findT : findBlock? f.blocks.toList tgt = some tb)
+    (arity : args.size = tb.params.size) :
+    stmtsBytes cert b.stmts.toList + needAt loops need tgt (LowerProofs.bindBlockParams tb.params args ir1).vregs ≤
+      needAt loops need bid ir.vregs := by
+  obtain ⟨holds, made⟩ := start_holds (inside_of_fits fits)
+  obtain ⟨v, endHolds, heads⟩ := run_holds sys fuel _ holds made body
+  exact table_leave h find fits endHolds heads jump findT arity
 
 /-- No turn is paid at the start of a function. -/
 theorem table_turns {p cert f need loops} (h : Table p cert f need loops) : (atBlock loops 0).turns = [] := by
@@ -1050,6 +1103,12 @@ theorem Sound.atCallTagWord {p cert ρ t w lbl args ss} (h : Sound p cert ρ (.c
   obtain ⟨v, k, holds, _, calls⟩ := h
   simp only [callsOk, Bool.and_eq_true] at calls
   exact ⟨v, k, holds, calls.1⟩
+
+theorem Sound.atCalls {p cert ρ name args s ss} (h : Sound p cert ρ (s :: ss)) (call : Calls name args s) :
+    CallSound p cert ρ name args := by
+  cases call
+  · exact h.atCall
+  · exact h.atCallTagWord
 
 /-- At the start of a helper: what the call takes. -/
 theorem table_call {p cert hf} (h : Table p cert hf (cert.helper hf.labelPrefix) (cert.loops hf.labelPrefix))

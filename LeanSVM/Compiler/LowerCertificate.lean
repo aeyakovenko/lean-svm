@@ -369,6 +369,7 @@ def VarRep.slotWidth : VarRep → Nat
   | .erased => 0
   | .ctorTag _ fs => VarRep.slotWidths fs  -- a record: its fields in order; `()` has none
   | .joinedStep _ _ => 2
+  | .joinedStruct _ .unitAny _ => 2  -- the registers `joinField` takes for it: the tag and the error
   | _ => 1
 
 def VarRep.slotWidths : List VarRep → Nat

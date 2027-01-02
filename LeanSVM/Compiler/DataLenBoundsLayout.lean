@@ -230,7 +230,9 @@ structure ValidDataLenMemState (cert : DataLenBoundsCert) (layout : DataLenLayou
   hInputPtr  : x.ptr = layout.inputBase
   hRodata    : x.rodataBase = layout.rodataBase
   hStackLo   : 65536 ≤ x.initStackSp.toNat
-  hStackHi   : x.initStackSp.toNat + 4096 * cert.entry.rank + 66560 ≤ ACC_MEM_LO.toNat
+  hStackHi   : x.initStackSp.toNat + 4096 * cert.entry.rank + 66560 ≤ stackCell.toNat
+  /-- `stackAlloc` has taken nothing. -/
+  hStackZero : loadBytes x.initMem stackCell .b8 = 0
 
 /-- Entry state for certificates that only take the input pointer (`initCursor`). -/
 structure ValidDataLenEntryState (cert : DataLenBoundsCert) (layout : DataLenLayout)

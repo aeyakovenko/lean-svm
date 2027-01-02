@@ -45,6 +45,7 @@ import LeanSVM.Compiler.OptimizeReplay
 import LeanSVM.Compiler.LowerFactsReplay
 import LeanSVM.Compiler.LowerProgramReplay
 import LeanSVM.Compiler.AllocBound
+import LeanSVM.Compiler.CellAway
 import LeanSVM.Compiler.AllocCheck
 import LeanSVM.Compiler.RuntimeFrameSafety
 import LeanSVM.Compiler.RuntimeHostSafety
@@ -74,6 +75,7 @@ import LeanSVM.Compiler.DataLenBoundsMem
 import LeanSVM.Compiler.DataLenBoundsIxStep
 import LeanSVM.Compiler.DataLenBoundsTransfer
 import LeanSVM.Compiler.DataLenBoundsSyscall
+import LeanSVM.Compiler.DataLenBoundsAlloc
 import LeanSVM.Compiler.DataLenBoundsSound
 import LeanSVM.Compiler.DataLenBoundsIxSound
 import LeanSVM.SBPF.RawBytes

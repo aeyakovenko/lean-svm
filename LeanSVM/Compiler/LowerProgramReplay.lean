@@ -296,7 +296,17 @@ private theorem checkABICoreFactsCert_sound (ctx : LowerCtx) (n : LowerNode)
         · obtain hsc0 | hsc1 := Bool.or_eq_true_iff.mp hsc
           · exact ScalarLift.facts_step_abi hsc0 hrA hhere
           · exact ScalarLift.facts_step_abi hsc1 hrA hhere
-    · obtain hret | hun := Bool.or_eq_true_iff.mp hret
+    · obtain hret | htag := Bool.or_eq_true_iff.mp hret
+      rotate_left
+      · intro ks x ms ic cs hrRel _
+        obtain ⟨hrC, hnf⟩ := withNarrowFactsCert_rel.mp hrRel
+        obtain ⟨hrA, hrf⟩ := withRegFactsCert_rel.mp hrC
+        have hhere : FactsHold (atLoc ctx.target rf.cert n.irLoc) ic.st := by
+          obtain ⟨_, _, _, _, _, _, _, _, hf0, hb0, ⟨blk, hblk, hstmts⟩, _⟩ := hrA
+          exact cursor_atLoc (hrf ic List.mem_cons_self) hf0 hb0 hblk hstmts
+        exact lift_step_cert (rf := rf) (nf := nf) hrf hnf
+          (OrdinaryLift.Control.checkTagZeroStepCases_sound htag hrA hhere)
+      obtain hret | hun := Bool.or_eq_true_iff.mp hret
       rotate_left
       · intro ks x ms ic cs hrRel _
         obtain ⟨hrC, hnf⟩ := withNarrowFactsCert_rel.mp hrRel

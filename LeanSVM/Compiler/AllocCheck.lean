@@ -468,6 +468,27 @@ def rounds (p : Program) (cap : Nat) : Nat → AllocCert → AllocCert
 def blockCount (p : Program) : Nat :=
   p.helpers.foldl (init := p.entry.blocks.size) fun n h => n + h.blocks.size
 
+/-! #### Without loops
+
+A computation of its own, because proofs have the kernel decide `checkAllocBound`: in `rounds` it did not get through a
+program of two functions. -/
+
+private def plainRoundFunc (cert : AllocCert) (cap : Nat) (f : Func) (need : Array Nat) : Array Nat :=
+  f.blocks.foldl (init := need) fun need b =>
+    let need := need ++ Array.replicate (b.id + 1 - need.size) 0
+    need.setIfInBounds b.id (min cap (max (need.getD b.id 0) (blockNeed cert need b)))
+
+private def plainRounds (p : Program) (cap : Nat) : Nat → AllocCert → AllocCert
+  | 0, cert => cert
+  | n + 1, cert =>
+    let next : AllocCert :=
+      { entry := plainRoundFunc cert cap p.entry cert.entry
+        helpers := p.helpers.toList.map fun h =>
+          (h.labelPrefix, plainRoundFunc cert cap h (cert.helper h.labelPrefix))
+        entryLoops := []
+        helperLoops := [] }
+    if next = cert then cert else plainRounds p cap n next
+
 /-! #### The loops
 
 Bounds of registers by running every function until nothing changes, then for each loop the counter with the fewest
@@ -757,9 +778,9 @@ private def findLoops (p : Program) (cap : Nat) : AllocCert := Id.run do
     ⟨#[], [], loops.headD [], ((p.helpers.toList.map (·.labelPrefix)).zip loops.tail).filter (!·.2.isEmpty)⟩
 
 /-- Without a loop or a recursion that allocates, a longest path visits each block at most once. Nearly always a few
-rounds are enough, and `rounds` stops when one changes nothing. -/
+rounds are enough, and `plainRounds` stops when one changes nothing. -/
 def plainAllocCert (p : Program) (cap : Nat) : AllocCert :=
-  rounds p cap (blockCount p + 1) ⟨#[], [], [], []⟩
+  plainRounds p cap (blockCount p + 1) ⟨#[], [], [], []⟩
 
 def computeAllocCert (p : Program) (maxDepth : Nat) : AllocCert :=
   let cert := plainAllocCert p (room maxDepth + 1)

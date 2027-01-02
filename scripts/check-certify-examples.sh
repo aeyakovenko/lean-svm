@@ -39,20 +39,20 @@ for name in shapeADirect shapeA shapeB shapeBClock parseIxRead parseIxNextAccWri
   lake env .lake/build/bin/lean-svm build Examples.HelperWalkReplay "$decl" -o "$elf" --certify
   lake env .lake/build/bin/lean-svm certify Examples.HelperWalkReplay "$decl" \
     --check-frame-layout "$elf" >"$elf.frame.log"
-  # The spill check does not yet follow values through a stack buffer (lean-svm#266): the refusal is expected.
-  if [[ $name == callerBoxSlotsShape ]]; then
-    if lake env .lake/build/bin/lean-svm certify Examples.HelperWalkReplay "$decl" \
-        --check-spill "$elf" >"$elf.spill.log" 2>&1; then
-      echo "$name now passes --check-spill: remove it from the expected refusals" >&2
-      exit 1
-    fi
-    grep -Fq "spill check failed" "$elf.spill.log"
-    continue
-  fi
   lake env .lake/build/bin/lean-svm certify Examples.HelperWalkReplay "$decl" \
     --check-spill "$elf" >"$elf.spill.log"
   grep -Fq "Whole-program spill frame check passed" "$elf.spill.log"
 done
+# A store that overwrites half of a pointer in a stack buffer: the spill check must refuse the loaded pointer.
+decl=Examples.HelperWalkReplay.callerBoxOverwrittenEntrypoint
+elf=build/callerBoxOverwritten.so
+lake env .lake/build/bin/lean-svm build Examples.HelperWalkReplay "$decl" -o "$elf" --certify
+if lake env .lake/build/bin/lean-svm certify Examples.HelperWalkReplay "$decl" \
+    --check-spill "$elf" >"$elf.spill.log" 2>&1; then
+  echo "callerBoxOverwritten passed --check-spill" >&2
+  exit 1
+fi
+grep -Fq "spill check failed" "$elf.spill.log"
 # Takes a few seconds. Without the remembered join slot kinds it takes minutes.
 timeout 60 lake env .lake/build/bin/lean-svm build Examples.BoolJoinReplay Examples.BoolJoinReplay.entrypoint \
   -o build/bool_join.so --certify
@@ -65,6 +65,11 @@ lake env .lake/build/bin/lean-svm build Examples.JoinConstantReplay Examples.Joi
 # A record chosen by an `if` and used after it.
 lake env .lake/build/bin/lean-svm build Examples.RecordJoinProgramReplay Examples.RecordJoinProgramReplay.entry \
   -o build/record_join.so --certify
+# A pair from `Scalar.ite`, and more steps after a branch that reads, or calls an out-of-line helper, on each side (lean-svm#244).
+for name in offsetsEntry mayFailEntry callsEntry sameHelperEntry pairEntry; do
+  lake env .lake/build/bin/lean-svm build Examples.CertifyBranchShapes "Examples.CertifyBranchShapes.$name" \
+    -o "build/$name.so" --certify
+done
 # `--certify` does not check loads (lean-svm#273): it writes a program that loads through an unchecked address, and
 # `--check-spill` refuses it and names the place.
 for name in load uncheckedLoad; do
@@ -80,3 +85,27 @@ if lake env .lake/build/bin/lean-svm certify LeanSVM.Compiler.InputAddrTest \
   exit 1
 fi
 grep -Fq "first refused in function" build/uncheckedLoad.log
+# `sol_memcpy_`, `sol_memcmp_` and `sol_log_compute_units_`, and stack ranges that stay refused.
+for name in copy compare units; do
+  lake env .lake/build/bin/lean-svm build Examples.CertifySyscalls "Examples.CertifySyscalls.$name" \
+    -o "build/syscall_$name.so" --certify
+  lake env .lake/build/bin/lean-svm certify Examples.CertifySyscalls "Examples.CertifySyscalls.$name" \
+    --check-spill "build/syscall_$name.so" >"build/syscall_$name.spill.log"
+  grep -Fq "Whole-program spill frame check passed" "build/syscall_$name.spill.log"
+done
+for name in copyTooLong compareTooLong compareResultOutside; do
+  if lake env .lake/build/bin/lean-svm build Examples.CertifySyscallsRefused "Examples.CertifySyscallsRefused.$name" \
+      -o "build/$name.so" --certify >"build/$name.log" 2>&1; then
+    echo "Unexpected acceptance of $name" >&2
+    exit 1
+  fi
+  grep -Fq "not provably inside its stackAlloc buffer" "build/$name.log"
+done
+for name in copyToCell compareResultToCell copyToCellNoAlloc; do
+  if lake env .lake/build/bin/lean-svm build Examples.CertifySyscallsRefused "Examples.CertifySyscallsRefused.$name" \
+      -o "build/$name.so" --certify >"build/$name.log" 2>&1; then
+    echo "Unexpected acceptance of $name" >&2
+    exit 1
+  fi
+  grep -Fq "TraceSpillSafe violation" "build/$name.log"
+done

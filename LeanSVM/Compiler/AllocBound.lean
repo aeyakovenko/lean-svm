@@ -126,7 +126,7 @@ private theorem run_taken (kept : CellKept p ec hs x) (covered : HelpersCovered 
         have finite : needAt loops need bid ir.vregs < 2 ^ 64 := by omega
         obtain ⟨ok, fit, sound⟩ := table_block table find finite
         have entered := Reach.body reach find
-        have first := stmtsN _ f fc d saved ir env ir1 env1 entered ok sound (by omega) body
+        have first := stmtsN _ f fc d saved ir env ir1 env1 entered ok sound.sound (by omega) body
         split at run
         · cases run
           have : taken ir1.mem ≤ taken ir.mem + needAt loops need bid ir.vregs := by omega
@@ -300,7 +300,7 @@ private theorem reach_within {p : Program} {ec : FuncCert} {hs : List FuncCert} 
     simp only at within
     obtain ⟨ok, fit, sound⟩ :=
         table_block table find (Nat.lt_of_le_of_lt (Nat.le_trans (Nat.le_add_left _ _) within) fits)
-    exact ⟨need, loops, table, ok, sound, by omega⟩
+    exact ⟨need, loops, table, ok, sound.sound, by omega⟩
   | plain reach run ih =>
     obtain ⟨need, loops, table, ok, sound, small⟩ := ih
     rw [List.all_cons, Bool.and_eq_true] at ok
@@ -378,7 +378,7 @@ private theorem reach_within {p : Program} {ec : FuncCert} {hs : List FuncCert} 
     have finite := Nat.lt_of_le_of_lt (Nat.le_trans (Nat.le_add_left _ _) within) fits
     obtain ⟨ok, fit, sound⟩ := table_block table find finite
     have first := (run_taken (bound := room maxDepth) kept covered tables fits _).1 _ _ _ _ _ _ _ _ _
-      (Reach.body reach find) ok sound (by omega) body
+      (Reach.body reach find) ok sound.sound (by omega) body
     have le := table_jump table find finite body jump findT arity
     refine ⟨need, loops, table, ?_⟩
     simp only [bound_taken]

@@ -228,6 +228,8 @@ instance : Monad (Query ι l) where
   pure := pure
   bind := bind
 
+/-- `yes` if `b`, else `no`. A step that both sides would start with belongs before the branch: Lean shares it
+as a closure, which `--certify` refuses. -/
 @[inline] def branch (b : Bool) (yes no : Query ι l α) : Query ι l α :=
   ⟨fun p => if b then yes.run p else no.run p, fun x => if b then yes.eval x else no.eval x,
     (fun x => if b then yes.bounded x else no.bounded x), fun h => by

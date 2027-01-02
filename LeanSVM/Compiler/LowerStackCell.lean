@@ -28,12 +28,7 @@ open LeanSVM.Compiler.LowerScratchObs LeanSVM.Compiler.LowerFactsReplay
     `SyscallRespectsPrivate` framing as a premise, whatever the symbol. -/
 def checkSafeSyscallABI (ctx : LowerCtx) (n : LowerNode) : Bool :=
   OrdinaryLift.Effects.checkSyscall ctx n && match n.srcCode with
-  | .letBind _ (.externCall sym _) _ =>
-    sym == "sol_get_clock_sysvar" || sym == "sol_get_rent_sysvar" || sym == "sol_log_64_" ||
-      sym == "sol_create_program_address" || sym == "sol_try_find_program_address" ||
-      sym == "sol_invoke_signed_c" || sym == "sol_set_return_data" || sym == "sol_memset_" ||
-      sym == "sol_get_return_data" || sym == "sol_sha256" || sym == "sol_keccak256" ||
-      sym == "sol_blake3" || sym == "sol_secp256k1_recover"
+  | .letBind _ (.externCall sym _) _ => safeSyscalls.contains sym
   | _ => false
 
 attribute [local instance] instDecidableEqVarRep instDecidableEqMonoCode

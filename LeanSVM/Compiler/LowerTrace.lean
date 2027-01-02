@@ -1201,6 +1201,8 @@ private inductive JoinSlot where
   | reg
   | boolReg
   | joinedStep
+  /-- A step whose success value is `()`. -/
+  | joinedUnit
   /-- Every jump passes `()` (or a `false` that is never anything else): no register. -/
   | unit
   /-- A record: one slot for each field. -/
@@ -1211,7 +1213,7 @@ mutual
 private def JoinSlot.width : JoinSlot → Nat
   | .erased | .unit => 0
   | .reg | .boolReg => 1
-  | .joinedStep => 2
+  | .joinedStep | .joinedUnit => 2
   | .record _ fs => JoinSlot.widths fs
 
 private def JoinSlot.widths : List JoinSlot → Nat
@@ -1243,6 +1245,7 @@ private def slotRep : JoinSlot → VarRep
   | .boolReg => .boolReg 0
   | .reg => .reg 0
   | .joinedStep => .joinedStep 0 0
+  | .joinedUnit => .joinedStruct 0 .unitAny 0
   | .unit => .ctorTag 0 []
   | .record t fs => .ctorTag t (slotReps fs)
 where
@@ -1263,6 +1266,7 @@ private partial def mergeSlot : JoinSlot → JoinSlot → JoinSlot
     .boolReg
   | .unit, .joinedStep => .joinedStep
   | .erased, .erased => .erased
+  | .joinedUnit, _ | _, .joinedUnit => .joinedUnit
   | .joinedStep, _ | _, .joinedStep => .joinedStep
   | .boolReg, _ | _, .boolReg => .boolReg
   | .reg, _ | _, .reg => .reg
@@ -1411,6 +1415,17 @@ private def usesAsSvmStep (v : MonoVar) : Nat → MonoCode → Bool
         dflt.any (usesAsSvmStep v fuel)
   | _ + 1, _ => false
 
+private def okPayloadUnused (v : MonoVar) : Nat → MonoCode → Bool
+  | 0, _ => false
+  | fuel + 1, .letBind _ _ body => okPayloadUnused v fuel body
+  | fuel + 1, .jp _ _ jb body => okPayloadUnused v fuel jb || okPayloadUnused v fuel body
+  | fuel + 1, .cases d alts dflt =>
+    (d == v && match alts.find? (fun a => a.1 == 0) with
+      | some (_, p :: _, okBody) => !usesVar p 512 okBody
+      | _ => false) ||
+    alts.any (fun a => okPayloadUnused v fuel a.2.2) || dflt.any (okPayloadUnused v fuel)
+  | _ + 1, _ => false
+
 private def incomingJoinMask (shapes : Std.HashMap Lean.Name VarRep) (j : MonoVar) (exact : Bool)
     (fuel : Nat) (vars : Std.HashMap MonoVar VarRep) (body : MonoCode) : Option (List JoinSlot) :=
   (inferMasks shapes exact fuel vars body)[j]?
@@ -1455,6 +1470,7 @@ private def joinReps : List JoinSlot → List VReg → Option (List VarRep)
   | .reg :: mask, r :: regs => (joinReps mask regs).map (.reg r :: ·)
   | .boolReg :: mask, r :: regs => (joinReps mask regs).map (.boolReg r :: ·)
   | .joinedStep :: mask, t :: p :: regs => (joinReps mask regs).map (.joinedStep t p :: ·)
+  | .joinedUnit :: mask, t :: p :: regs => (joinReps mask regs).map (.joinedStruct t .unitAny p :: ·)
   | _, _ => none
 
 /-- Handle user-defined function application (`abiCall`, `scalarCall`, recursive loop entry,
@@ -1466,6 +1482,9 @@ private def replayUserApp (source : MonoProgram) (p : Program)
     (code : MonoCode) (dst : MonoVar) (fn : Lean.Name) (args : List MonoAtom) (body : MonoCode)
     (loc : IRLoc) (vars : VarMap) (jpMap : List (MonoVar × Nat)) (kont : KontMode)
     (depth : Option Nat) (reserved : Nat) (reuse : Option Nat) (decl : MonoDecl) : ReplayM Nat := do
+  if args.length < decl.params.length then
+    throw s!"{fn} is used as a closure, which certification does not model. Usual cause: both sides of \
+      a branch start with the same step, and Lean shares it as a closure. Put that step before the branch."
   if decl.params.length != args.length then throw "replay inline arity"
   let blk ← blockAtM p loc
   let ctx ← context source p
@@ -2094,6 +2113,14 @@ def replay (source : MonoProgram) (p : Program) :
       | some (.ctorTag tag fields) => replayStatic tag fields
       | some (.joinedStep tag payload) =>
         let blk ← blockAtM p loc
+        -- the compiler drops the tag test when every edge passes the tag 0
+        if let .jmp tgt args := blk.term then
+          if let [(0, ps, okBody), (1, _, _)] := alts then
+            if args.isEmpty && loc.stmtIdx == 0 && blk.stmts.isEmpty && blk.params.size == 2 then
+              let okVars := ps.zip [.reg payload, .erased] ++ vars.filter (fun q => !ps.contains q.1)
+              let okId ← replay source p fuel okBody ⟨loc.helperLabel?, tgt, 0⟩ okVars jpMap kont depth none
+              link id [okId]
+              return id
         let .brCmpImm .eq r imm ok ys err ns := blk.term
           | throw s!"missing joined replay branch at {loc.helperLabel?}:{loc.blockId}:{loc.stmtIdx}"
         unless r == tag && imm == 0 && ys.isEmpty && ns.isEmpty do throw "invalid joined replay branch"
@@ -2217,6 +2244,16 @@ def replay (source : MonoProgram) (p : Program) :
       let candidates := candidates ++ match boolArity with
         | some arity => if some arity != liveArity && arity != ps.length then ordered arity else []
         | none => []
+      -- every jump passes `.ok` of one word, and the block still takes the step's tag
+      let stepSlots (bs : List JoinSlot) : List JoinSlot := (ps.zip bs).map fun (p, s) =>
+        match s with
+        | .record 0 [.reg, .erased] => if usesAsSvmStep p 64 jb then .joinedStep else s
+        | _ => s
+      let stepArity := mask.map (fun bs => (stepSlots bs).foldl (fun acc s => acc + s.width) 0)
+      let candidates := candidates ++ match stepArity with
+        | some arity => if some arity != liveArity && some arity != boolArity && arity != ps.length then
+            ordered arity else []
+        | none => []
       let curNodes := (← get).nodes
       let usedBids := jpMap.filterMap fun q =>
         (curNodes[q.2]?).map (·.irLoc.blockId)
@@ -2264,8 +2301,9 @@ def replay (source : MonoProgram) (p : Program) :
           return id
         let width (bs : List JoinSlot) := bs.foldl (fun acc s => acc + s.width) 0
         let mask := mask.map fun bs =>
-          if width bs != blk.params.size && width (bs.map (·.asBool)) == blk.params.size then
-            bs.map (·.asBool)
+          if width bs == blk.params.size then bs
+          else if width (bs.map (·.asBool)) == blk.params.size then bs.map (·.asBool)
+          else if width (stepSlots bs) == blk.params.size then stepSlots bs
           else bs
         match mask with
         | some bs =>
@@ -2280,7 +2318,7 @@ def replay (source : MonoProgram) (p : Program) :
               let mut curSt := saved
               let mut flipped : List Nat := []
               let mut bestErr : Option (String × ReplayState) := none
-              for _ in List.range (liveCount + 1) do
+              for _ in List.range (liveCount + 2) do
                 let reps ← requireSome "replay join erased arity" (joinReps curMask blk.params.toList)
                 let attemptSt := {
                   curSt with
@@ -2310,8 +2348,10 @@ def replay (source : MonoProgram) (p : Program) :
                       (failed.failedBoolSlots.filter (·.1 != sid)) curSt.failedBoolSlots
                     jpBlockHints := mergeHints failed.jpBlockHints curSt.jpBlockHints
                   }
-                  if badIdxs.isEmpty then break
-                  let nextMask := flipBoolSlots curMask badIdxs
+                  let unitMask := (ps.zip curMask).map fun (p, s) =>
+                    if s == .joinedStep && okPayloadUnused p 64 jb then .joinedUnit else s
+                  if badIdxs.isEmpty && unitMask == curMask then break
+                  let nextMask := if badIdxs.isEmpty then unitMask else flipBoolSlots curMask badIdxs
                   if nextMask == curMask then break
                   flipped := mergeVars badIdxs flipped
                   curMask := nextMask
