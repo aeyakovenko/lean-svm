@@ -17,6 +17,7 @@ import Lean.Compiler.LCNF.PhaseExt
 import LeanSVM.Runtime
 import LeanSVM.Rodata
 import LeanSVM.Compiler.IR
+import LeanSVM.Compiler.JoinOrder
 import LeanSVM.Compiler.ReplacedCode
 import LeanSVM.Compiler.Validate
 import Std.Data.HashMap
@@ -567,6 +568,10 @@ private def lookupDecl? (env : Environment) (name : Name) : Option (Decl .pure) 
   match getDeclCore? env monoExt name with
   | some d => some d
   | none => getDeclCore? env baseExt name
+
+/-- `lookupDecl?` for code that is lowered: join point parameters in the order of first use (lean-svm#228). -/
+private def lookupOrdered? (env : Environment) (name : Name) : Option (Decl .pure) :=
+  (lookupDecl? env name).map JoinOrder.orderDecl
 
 /-- Determine constructor tag index from the Lean `Environment`. -/
 private def getCtorIdx (env : Environment) (ctorName : Name) : Nat :=
@@ -6886,7 +6891,7 @@ partial def lowerCode
               throw s!"non-tail recursive call to {declName} (continuation is not return)"
             | none, _ =>
               -- 4. Outline pure scalar or `SolanaM Unit` `@[noinline]` helpers as real sBPF internal functions (`call`)
-              match lookupDecl? env declName with
+              match lookupOrdered? env declName with
               | some calleeDecl =>
                 match calleeDecl.value with
                 | .code calleeBody =>
@@ -7648,7 +7653,7 @@ private def checkCompiledAsDefined (env : Environment) (entryName : Name) :
 
 def lowerEntrypoint (env : Environment) (entryName : Name) : Except String Program := do
   checkCompiledAsDefined env entryName
-  let some decl := lookupDecl? env entryName
+  let some decl := lookupOrdered? env entryName
     | throw s!"entrypoint declaration '{entryName}' not found in LCNF environment (ensure module is built and imported)"
   let body ← match decl.value with
     | .code c => pure c

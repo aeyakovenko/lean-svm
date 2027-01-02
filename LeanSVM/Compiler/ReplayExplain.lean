@@ -88,7 +88,8 @@ private partial def places (c : MonoCode) (l : Option (Code .pure)) (sc : Scope)
       let (ns, ljb, lk) := match l with
         | some (.jp d lk) => (d.params.toList.map (·.binderName), some d.value, some lk)
         | _ => ([], none, none)
-      places jb ljb (bindParams sc ps ns s!"parameter of join {j}") ++ places k lk sc
+      -- `ps` are in the order of first use, `ns` in the order of LCNF, in which the variables are numbered
+      places jb ljb (bindParams sc (ps.mergeSort (· ≤ ·)) ns s!"parameter of join {j}") ++ places k lk sc
     | .cases d alts dflt =>
       let lalts : List (Alt .pure) := match l with
         | some (.cases cs) => cs.alts.toList
