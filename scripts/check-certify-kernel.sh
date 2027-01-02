@@ -153,6 +153,9 @@ passes "$sys" "$sys.returnDataEntry" certifiedElf_so
 passes "$sys" "$sys.sha256Entry" certifiedElf_so
 passes "$sys" "$sys.sha256PairEntry" certifiedElf_so
 passes "$sys" "$sys.log64Entry" certifiedElf_so
+passes "$sys" "$sys.logUnitsEntry" certifiedElf_so
+passes "$sys" "$sys.logUnitsHelperEntry" certifiedElf_so
+passes "$sys" "$sys.logUnitsBufferEntry" certifiedElf_so
 # A syscall that can be refused, on one side of a branch.
 passes "$sys" "$sys.refusingReturnDataEntry" certifiedElf_so
 passes "$sys" "$sys.clockSlotAndTsEntry" certifiedElf_so
@@ -312,7 +315,7 @@ lake env lean "$work/statement.lean"
 echo "driver kernel check rejects the changed .so: OK"
 refused Examples.ShadowCertMacro Examples.ShadowCertMacro.entry "the kernel rejects"
 
-for name in returnDataEntry log64Entry sha256Entry clockSlotAndTsEntry clockHelperEntry; do
+for name in returnDataEntry log64Entry logUnitsEntry sha256Entry clockSlotAndTsEntry clockHelperEntry; do
   lake env "$bin" certify "$sys" "$sys.$name" --dump-cert "$work/$name.lean" "Cert_$name" >/dev/null
   lake env lean -DwarningAsError=true -R "$work" "$work/$name.lean" >/dev/null
   echo "certificate for $name compiles: OK"

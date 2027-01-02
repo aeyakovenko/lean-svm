@@ -304,6 +304,55 @@ theorem node_logThen {v x y : MonoVar} {args : List MonoAtom} {a b c d e : UInt6
   simp only [denote, denoteR, Meaning.R.out, R.bind, hr, rhsR_ctor, R.ofM, atoms, atom, hk, scrutinee,
     denoteAlts, beq_self_eq_true, ↓reduceIte, bindL, Option.map_some]
 
+/-- `sol_log_compute_units_` followed by the success that the compiler builds after it. It takes no
+    argument and changes neither memory nor the host state. -/
+theorem node_logUnits {v : MonoVar} {args : List MonoAtom} (ha : atoms l args = some []) :
+    denote m ro call (.letBind v (.externCall "sol_log_compute_units_" args)
+        (.letBind v (.ctor 0 [.erased, .erased]) (.ret v))) l J mc
+      = liftStep (fun _ : Unit => .erased) sysLogComputeUnits mc := by
+  have h : evalAtoms ⟨look l, []⟩ args = atoms l args := atoms_eq (e := ⟨look l, []⟩) (l := l) rfl args
+  have hr : denoteRhsR m ro call l (.externCall "sol_log_compute_units_" args) mc
+      = some (.done (.scalar 0) ⟨(sysLogComputeUnits (SvmState.ofMemMeta mc.mem mc.host) |> fun
+          | .ok _ s => s.mem
+          | .err _ s => s.mem),
+          (sysLogComputeUnits (SvmState.ofMemMeta mc.mem mc.host) |> fun
+          | .ok _ s => s.toMeta
+          | .err _ s => s.toMeta)⟩) := by
+    simp only [denoteRhsR, evalRhs, h, ha,
+      refusal_other (show refusalSyms.contains "sol_log_compute_units_" = false by decide)]
+    rfl
+  have hk : ∀ z : MonoVal, ∀ u : Vars, look ((v, z) :: u) v = some z := fun z u => by simp [look]
+  simp only [denote, denoteR, R.out, R.bind, hr, rhsR_ctor, R.ofM, atoms, atom, hk, liftStep,
+    Option.map_some, Out.erase]
+  rfl
+
+/-- `sol_log_compute_units_` followed by the rest of the function. -/
+theorem node_logUnitsThen {v x y : MonoVar} {args : List MonoAtom} {f : Unit → SolanaM α}
+    {Rs : List (Nat × List MonoVar × MonoCode)}
+    (ha : atoms l args = some [])
+    (h : ∀ mc', denote m ro call B
+      ((y, .erased) :: (x, .erased) :: (v, .ctor 0 [.erased, .erased]) :: (v, .scalar 0) :: l) J mc'
+        = liftStep enc (f ()) mc') :
+    denote m ro call (.letBind v (.externCall "sol_log_compute_units_" args)
+        (.letBind v (.ctor 0 [.erased, .erased]) (.cases v ((0, [x, y], B) :: Rs) none))) l J mc
+      = liftStep enc (SolanaM.bind sysLogComputeUnits f) mc := by
+  have hev : evalAtoms ⟨look l, []⟩ args = atoms l args := atoms_eq (e := ⟨look l, []⟩) (l := l) rfl args
+  obtain ⟨s, hs⟩ : ∃ s, sysLogComputeUnits (SvmState.ofMemMeta mc.mem mc.host) = .ok () s := ⟨_, rfl⟩
+  have hsem : LeanSVM.Compiler.CompileProofs.solanaSyscallSem.call "sol_log_compute_units_" (0, 0, 0, 0, 0)
+      mc.mem mc.host = some (0, s.mem, s.toMeta) := by
+    cases hs
+    rfl
+  have hr : denoteRhsR m ro call l (.externCall "sol_log_compute_units_" args) mc
+      = some (.done (.scalar 0) ⟨s.mem, s.toMeta⟩) := by
+    simp only [denoteRhsR, ha, refusal_other (show refusalSyms.contains "sol_log_compute_units_" = false by decide),
+      evalRhs, hev, sysArgs, hsem]
+  have hk : ∀ z : MonoVal, ∀ u : Vars, look ((v, z) :: u) v = some z := fun z u => by simp [look]
+  have hR : liftStep enc (SolanaM.bind sysLogComputeUnits f) mc = liftStep enc (f ()) ⟨s.mem, s.toMeta⟩ := by
+    simp only [liftStep, SolanaM.bind, hs, SvmState.ofMemMeta_toMeta]
+  rw [hR, ← h ⟨s.mem, s.toMeta⟩]
+  simp only [denote, denoteR, Meaning.R.out, R.bind, hr, rhsR_ctor, R.ofM, atoms, atom, hk, scrutinee,
+    denoteAlts, beq_self_eq_true, ↓reduceIte, bindL, Option.map_some]
+
 /-- `sol_set_return_data` as the last statement: the syscall the source refuses is one the machine
     traps on. -/
 theorem node_returnData {v : MonoVar} {args : List MonoAtom} {p len : UInt64}
