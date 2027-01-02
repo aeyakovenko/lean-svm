@@ -255,81 +255,89 @@ theorem node_ret {v : MonoVar} {x : α} (h : look l v = some (.ctor 0 [enc x, .e
   simp only [denote, denoteR, R.out, h, liftStep, SolanaM.pure, SvmState.toMeta_ofMemMeta]
   rfl
 
-/-- `sol_log_64_` followed by the success that the compiler builds after it. -/
-theorem node_log {v : MonoVar} {args : List MonoAtom} {a b c d e : UInt64}
-    (ha : atoms l args = some [.scalar a, .scalar b, .scalar c, .scalar d, .scalar e]) :
-    denote m ro call (.letBind v (.externCall "sol_log_64_" args)
-        (.letBind v (.ctor 0 [.erased, .erased]) (.ret v))) l J mc
-      = liftStep (fun _ : Unit => .erased) (sysLog64 a b c d e) mc := by
-  have h : evalAtoms ⟨look l, []⟩ args = atoms l args := atoms_eq (e := ⟨look l, []⟩) (l := l) rfl args
-  have hr : denoteRhsR m ro call l (.externCall "sol_log_64_" args) mc
-      = some (.done (.scalar 0) ⟨(sysLog64 a b c d e (SvmState.ofMemMeta mc.mem mc.host) |> fun
-          | .ok _ s => s.mem
-          | .err _ s => s.mem),
-          (sysLog64 a b c d e (SvmState.ofMemMeta mc.mem mc.host) |> fun
-          | .ok _ s => s.toMeta
-          | .err _ s => s.toMeta)⟩) := by
-    simp only [denoteRhsR, evalRhs, h, ha,
-      refusal_other (show refusalSyms.contains "sol_log_64_" = false by decide)]
-    rfl
-  have hk : ∀ z : MonoVal, ∀ u : Vars, look ((v, z) :: u) v = some z := fun z u => by simp [look]
-  simp only [denote, denoteR, R.out, R.bind, hr, rhsR_ctor, R.ofM, atoms, atom, hk, liftStep,
-    Option.map_some, Out.erase]
-  rfl
+/-- `act`, which gives no value, is what the syscall `sym` does to `xs`: the same error refused, otherwise `0` and the
+same state. -/
+structure Tells (sym : String) (xs : List MonoVal) (act : SolanaM Unit) : Prop where
+  refuses : ∀ mc : MonoMach, refusal sym xs mc = match act (SvmState.ofMemMeta mc.mem mc.host) with
+    | .err c s => some (c, ⟨s.mem, s.toMeta⟩)
+    | .ok _ _ => none
+  answers : ∃ t, sysArgs xs = some t ∧ ∀ mc : MonoMach,
+    LeanSVM.Compiler.CompileProofs.solanaSyscallSem.call sym t mc.mem mc.host
+      = match act (SvmState.ofMemMeta mc.mem mc.host) with
+      | .ok _ s => some (0, s.mem, s.toMeta)
+      | .err _ _ => none
 
-/-- `sol_log_64_` followed by the rest of the function. -/
-theorem node_logThen {v x y : MonoVar} {args : List MonoAtom} {a b c d e : UInt64} {f : Unit → SolanaM α}
-    {Rs : List (Nat × List MonoVar × MonoCode)}
-    (ha : atoms l args = some [.scalar a, .scalar b, .scalar c, .scalar d, .scalar e])
+theorem Tells.rhs {sym : String} {args : List MonoAtom} {xs : List MonoVal} {act : SolanaM Unit}
+    (t : Tells sym xs act) (ha : atoms l args = some xs) :
+    denoteRhsR m ro call l (.externCall sym args) mc = match act (SvmState.ofMemMeta mc.mem mc.host) with
+      | .ok _ s => some (.done (.scalar 0) ⟨s.mem, s.toMeta⟩)
+      | .err c s => some (.refused c ⟨s.mem, s.toMeta⟩) := by
+  have hev : evalAtoms ⟨look l, []⟩ args = atoms l args := atoms_eq (e := ⟨look l, []⟩) (l := l) rfl args
+  obtain ⟨words, hargs, hsem⟩ := t.answers
+  have href := t.refuses mc
+  have hsem := hsem mc
+  cases hs : act (SvmState.ofMemMeta mc.mem mc.host) with
+  | err c s =>
+    rw [hs] at href
+    simp only [denoteRhsR, ha, href]
+  | ok _ s =>
+    rw [hs] at href hsem
+    simp only [denoteRhsR, ha, href, evalRhs, hev, hargs, hsem]
+
+/-- A syscall without a value, followed by the success that the compiler builds after it. -/
+theorem node_tell {sym : String} {v : MonoVar} {args : List MonoAtom} {xs : List MonoVal} {act : SolanaM Unit}
+    (t : Tells sym xs act) (ha : atoms l args = some xs) :
+    denote m ro call (.letBind v (.externCall sym args)
+        (.letBind v (.ctor 0 [.erased, .erased]) (.ret v))) l J mc
+      = liftStep (fun _ : Unit => .erased) act mc := by
+  have hk : ∀ z : MonoVal, ∀ u : Vars, look ((v, z) :: u) v = some z := fun z u => by simp [look]
+  have hr := t.rhs (m := m) (ro := ro) (call := call) (mc := mc) ha
+  cases hs : act (SvmState.ofMemMeta mc.mem mc.host) with
+  | err c s =>
+    rw [hs] at hr
+    simp only [denote, denoteR, Meaning.R.out, R.bind, hr, liftStep, hs, Option.map_some, Out.erase]
+  | ok _ s =>
+    rw [hs] at hr
+    simp only [denote, denoteR, Meaning.R.out, R.bind, hr, rhsR_ctor, R.ofM, atoms, atom, hk, liftStep, hs,
+      Option.map_some, Out.erase]
+
+/-- A syscall without a value, followed by the rest of the function. -/
+theorem node_tellThen {sym : String} {v x y : MonoVar} {args : List MonoAtom} {xs : List MonoVal}
+    {act : SolanaM Unit} {f : Unit → SolanaM α} {Rs : List (Nat × List MonoVar × MonoCode)}
+    (t : Tells sym xs act) (ha : atoms l args = some xs)
     (h : ∀ mc', denote m ro call B
       ((y, .erased) :: (x, .erased) :: (v, .ctor 0 [.erased, .erased]) :: (v, .scalar 0) :: l) J mc'
         = liftStep enc (f ()) mc') :
-    denote m ro call (.letBind v (.externCall "sol_log_64_" args)
+    denote m ro call (.letBind v (.externCall sym args)
         (.letBind v (.ctor 0 [.erased, .erased]) (.cases v ((0, [x, y], B) :: Rs) none))) l J mc
-      = liftStep enc (SolanaM.bind (sysLog64 a b c d e) f) mc := by
-  have hev : evalAtoms ⟨look l, []⟩ args = atoms l args := atoms_eq (e := ⟨look l, []⟩) (l := l) rfl args
-  obtain ⟨s, hs⟩ : ∃ s, sysLog64 a b c d e (SvmState.ofMemMeta mc.mem mc.host) = .ok () s := ⟨_, rfl⟩
-  have hsem : LeanSVM.Compiler.CompileProofs.solanaSyscallSem.call "sol_log_64_" (a, b, c, d, e) mc.mem mc.host
-      = some (0, s.mem, s.toMeta) := by
-    cases hs
-    rfl
-  have hr : denoteRhsR m ro call l (.externCall "sol_log_64_" args) mc
-      = some (.done (.scalar 0) ⟨s.mem, s.toMeta⟩) := by
-    simp only [denoteRhsR, ha, refusal_other (show refusalSyms.contains "sol_log_64_" = false by decide),
-      evalRhs, hev, sysArgs, hsem]
+      = liftStep enc (SolanaM.bind act f) mc := by
   have hk : ∀ z : MonoVal, ∀ u : Vars, look ((v, z) :: u) v = some z := fun z u => by simp [look]
-  have hR : liftStep enc (SolanaM.bind (sysLog64 a b c d e) f) mc = liftStep enc (f ()) ⟨s.mem, s.toMeta⟩ := by
-    simp only [liftStep, SolanaM.bind, hs, SvmState.ofMemMeta_toMeta]
-  rw [hR, ← h ⟨s.mem, s.toMeta⟩]
-  simp only [denote, denoteR, Meaning.R.out, R.bind, hr, rhsR_ctor, R.ofM, atoms, atom, hk, scrutinee,
-    denoteAlts, beq_self_eq_true, ↓reduceIte, bindL, Option.map_some]
-
-/-- `sol_set_return_data` as the last statement: the syscall the source refuses is one the machine
-    traps on. -/
-theorem node_returnData {v : MonoVar} {args : List MonoAtom} {p len : UInt64}
-    (ha : atoms l args = some [.scalar p, .scalar len]) :
-    denote m ro call (.letBind v (.externCall "sol_set_return_data" args)
-        (.letBind v (.ctor 0 [.erased, .erased]) (.ret v))) l J mc
-      = liftStep (fun _ : Unit => .erased) (sysSetReturnData p len) mc := by
-  have h : evalAtoms ⟨look l, []⟩ args = atoms l args := atoms_eq (e := ⟨look l, []⟩) (l := l) rfl args
-  have hk : ∀ z : MonoVal, ∀ u : Vars, look ((v, z) :: u) v = some z := fun z u => by simp [look]
-  cases hs : sysSetReturnData p len (SvmState.ofMemMeta mc.mem mc.host) with
+  have hr := t.rhs (m := m) (ro := ro) (call := call) (mc := mc) ha
+  cases hs : act (SvmState.ofMemMeta mc.mem mc.host) with
   | err c s =>
-    have hr : denoteRhsR m ro call l (.externCall "sol_set_return_data" args) mc
-        = some (.refused c ⟨s.mem, s.toMeta⟩) := by
-      have hl : refusalSyms.contains "sol_set_return_data" = true := by decide
-      simp only [denoteRhsR, Bool.true_eq_false, ite_false, ha, refusal, hl, hs]
-    simp only [denote, denoteR, Meaning.R.out, R.bind, hr, liftStep, hs, Option.map_some, Out.erase]
-  | ok u s =>
-    have hr : denoteRhsR m ro call l (.externCall "sol_set_return_data" args) mc
-        = some (.done (.scalar 0) ⟨s.mem, s.toMeta⟩) := by
-      have hsem : LeanSVM.Compiler.CompileProofs.solanaSyscallSem.call "sol_set_return_data" (p, len, 0, 0, 0)
-          mc.mem mc.host = some (0, s.mem, s.toMeta) := by
-        simp only [LeanSVM.Compiler.CompileProofs.solanaSyscallSem, hs]
-      have hl : refusalSyms.contains "sol_set_return_data" = true := by decide
-      simp only [denoteRhsR, Bool.true_eq_false, ite_false, ha, refusal, hl, hs, evalRhs, h, sysArgs, hsem]
-    simp only [denote, denoteR, Meaning.R.out, R.bind, hr, rhsR_ctor, R.ofM, atoms, atom, hk, liftStep, hs,
-      Option.map_some, Out.erase]
+    rw [hs] at hr
+    simp only [denote, denoteR, Meaning.R.out, R.bind, hr, liftStep, SolanaM.bind, hs, Option.map_some,
+      Out.erase]
+  | ok _ s =>
+    rw [hs] at hr
+    have hR : liftStep enc (SolanaM.bind act f) mc = liftStep enc (f ()) ⟨s.mem, s.toMeta⟩ := by
+      simp only [liftStep, SolanaM.bind, hs, SvmState.ofMemMeta_toMeta]
+    rw [hR, ← h ⟨s.mem, s.toMeta⟩]
+    simp only [denote, denoteR, Meaning.R.out, R.bind, hr, rhsR_ctor, R.ofM, atoms, atom, hk, scrutinee,
+      denoteAlts, beq_self_eq_true, ↓reduceIte, bindL, Option.map_some]
+
+theorem tells_log64 {a b c d e : UInt64} :
+    Tells "sol_log_64_" [.scalar a, .scalar b, .scalar c, .scalar d, .scalar e] (sysLog64 a b c d e) :=
+  ⟨fun _ => refusal_other (by decide), _, rfl, fun _ => rfl⟩
+
+theorem tells_logComputeUnits : Tells "sol_log_compute_units_" [] sysLogComputeUnits :=
+  ⟨fun _ => refusal_other (by decide), _, rfl, fun _ => rfl⟩
+
+theorem tells_setReturnData {p len : UInt64} :
+    Tells "sol_set_return_data" [.scalar p, .scalar len] (sysSetReturnData p len) :=
+  ⟨fun _ => rfl, _, rfl, fun mc => by
+    cases hs : sysSetReturnData p len (SvmState.ofMemMeta mc.mem mc.host) <;>
+      simp only [LeanSVM.Compiler.CompileProofs.solanaSyscallSem, hs]⟩
 
 /-- A syscall that answers a word, with the success that the compiler builds after it. The syscall the source refuses
 is one the machine traps on. -/

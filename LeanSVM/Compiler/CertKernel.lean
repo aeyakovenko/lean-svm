@@ -273,16 +273,16 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
   let ctx : LowerCertificate.LowerCtx := ⟨ev.monoProg, ev.rodata, res.rawProg, ev.lowerCert⟩
   unless ReturnDataDischarge.checkExternSupported ctx do
     throw ("unsupported syscall: the certificate covers set_return_data, sha256, the program-address calls, " ++
-      "log_64, clock, rent and calls to other programs only")
+      "log_64, log_compute_units, clock, rent and calls to other programs only")
   let calls := HostSafeCert.programUsesSyscall res.optProg "sol_invoke_signed_c"
   if calls then
     unless statesCertifiedElf res do
       throw "a program with read-only data that calls other programs is not supported yet"
     unless res.optProg.allocates do
       throw "a program that calls others without a stack buffer of its own (`stackAlloc`) is not supported yet"
-  -- `sol_log_64_` takes no pointer. With a stack allocation, `renderCursorCertParts` checks the calls.
+  -- The logs in `pureNoMemSyscalls` take no pointer. With a stack allocation, `renderCursorCertParts` checks the calls.
   if !res.rawProg.allocates && res.optProg.entry.blocks.any (fun b => b.stmts.any fun s => match s with
-      | .syscall _ sym _ => sym != "sol_log_64_"
+      | .syscall _ sym _ => !HostSafeCert.pureNoMemSyscalls.contains sym
       | _ => false) then
     unless ReturnDataWitness.checkReturnDataArgs res.optProg ||
         Sha256Witness.checkSha256Args res.optProg do
