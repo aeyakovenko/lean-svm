@@ -319,7 +319,7 @@ scoped syntax (name := dsl_boundedTac) "dsl_bounded " ident (ppSpace colGt term:
 scoped macro_rules
   | `(tactic| dsl_bounded $h:ident $args*) =>
   `(tactic| (
-    refine ($h $args*).bounded ?wf (fun x _ $(Lean.mkIdent `sat):ident _ => ?read)
+    refine ($h $args*).bounded ?wf (fun x hIx $(Lean.mkIdent `sat):ident _ => ?read)
     case wf => dsl_each decide
     case read =>
       first
@@ -331,12 +331,14 @@ scoped macro_rules
          all_goals try dsl_trailing_read
          all_goals try svm_query_bounds [$h, LeanSVM.Verify.DslIxSysvar.queryU16]
          all_goals first
+           | exact Nat.le_trans (by decide) hIx
            | exact LeanSVM.Verify.Query.requireLamports_bounded _ _ _
            | dsl_in_spec $(Lean.mkIdent `sat)
            | dsl_checked
            | (dsl_split_guards <;> (simp_all <;> decide)))
       | (svm_query_bounds [$h]
          all_goals first
+           | exact Nat.le_trans (by decide) hIx
            | dsl_in_spec $(Lean.mkIdent `sat)
            | dsl_checked
            | (dsl_split_guards <;> (simp_all <;> decide)))
@@ -344,6 +346,7 @@ scoped macro_rules
          dsl_unfold_queries
          svm_query_bounds [$h, LeanSVM.Verify.DslIxSysvar.queryU16]
          all_goals first
+           | exact Nat.le_trans (by decide) hIx
            | dsl_in_spec $(Lean.mkIdent `sat)
            | dsl_checked
            | (dsl_split_guards <;> (simp_all <;> decide)))))

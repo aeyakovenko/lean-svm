@@ -106,22 +106,26 @@ private theorem pubkey_eq4_decide (w0 w1 w2 w3 : UInt64) (expected : Pubkey) :
 
 /-! ### 2. 32-Byte `Pubkey` Reads in `Query` -/
 
+attribute [dsl_unroll] loadPubkeyAt
+
 section PubkeyQueries
 variable {ι : Type} {l : Nat}
 
-/-- The key of account `i`. -/
-@[inline] def readKey (i : ι) : Query ι l Pubkey :=
-  ⟨fun p => loadPubkeyAt (AccountView.keyPtr (p.slot i)) 0, fun x => .ok (x.key i), fun _ => True, fun h _ => by
-    have hk := h.key (.account i) trivial
-    exact (loadPubkeyAt_ok_iff _ 0 _ _ _).mpr ⟨by simpa [Key.ptr, Key.get, u64_add_0] using hk.symm, rfl⟩,
+/-- Read the 32-byte `Pubkey` designated by `k : Query.Key ι` (`.program`, `.account i`,
+    `.owner i`, or `.field i off`). -/
+@[inline, dsl_unroll] def readKeyOf (k : Query.Key ι) : Query ι l Pubkey :=
+  ⟨fun p => loadPubkeyAt (k.ptr p) 0, fun x => .ok (k.get x), fun x => k.fits x, fun h fit => by
+    have hk := h.key k fit
+    exact (loadPubkeyAt_ok_iff _ 0 _ _ _).mpr ⟨by simpa [u64_add_0] using hk.symm, rfl⟩,
     by query_reads⟩
 
+/-- The key of account `i`. -/
+@[inline, dsl_unroll] def readKey (i : ι) : Query ι l Pubkey :=
+  readKeyOf (.account i)
+
 /-- The program that owns account `i`. -/
-@[inline] def readOwner (i : ι) : Query ι l Pubkey :=
-  ⟨fun p => loadPubkeyAt ((Key.owner i).ptr p) 0, fun x => .ok ((Key.owner i).get x), fun _ => True, fun h _ => by
-    have hk := h.key (.owner i) trivial
-    exact (loadPubkeyAt_ok_iff _ 0 _ _ _).mpr ⟨by simpa [Key.ptr, Key.get, u64_add_0] using hk.symm, rfl⟩,
-    by query_reads⟩
+@[inline, dsl_unroll] def readOwner (i : ι) : Query ι l Pubkey :=
+  readKeyOf (.owner i)
 
 /-- Read a 32-byte `Pubkey` stored at byte offset `off` inside account slot `i`'s data buffer. -/
 @[inline, dsl_unroll] def pubkeyField (i : ι) (off : UInt64) : Query ι l Pubkey :=
@@ -152,33 +156,14 @@ variable {ι : Type} {l : Nat}
     simp only [Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure, hw0, hw1, hw2, hw3,
       Query.result, byteArrayReadPubkey], by query_reads⟩
 
-/-- Read a 32-byte `Pubkey` at fixed offset `o` in the instruction data (`o + 32 ≤ l`). -/
-@[inline] def argPubkey (o : UInt64) (fit : o.toNat + 32 ≤ l := by decide)
-    (hL : l ≤ 10240 := by decide) : Query ι l Pubkey :=
-  ⟨fun p => do
-      let w0 ← loadU64 p.ix.ptr o
-      let w1 ← loadU64 p.ix.ptr (o + 8)
-      let w2 ← loadU64 p.ix.ptr (o + 16)
-      let w3 ← loadU64 p.ix.ptr (o + 24)
-      Pure.pure ⟨w0, w1, w2, w3⟩,
-    fun x => .ok (byteArrayReadPubkey x.ix o.toNat),
-    fun _ => True, by
-    intro x p s h _
-    have hA1 : (o + 8).toNat = o.toNat + 8 := u64_add_ofNat_toNat (k := 8) (by omega)
-    have hA2 : (o + 16).toNat = o.toNat + 16 := u64_add_ofNat_toNat (k := 16) (by omega)
-    have hA3 : (o + 24).toNat = o.toNat + 24 := u64_add_ofNat_toNat (k := 24) (by omega)
-    have hw0 := h.arg o (by omega)
-    have hw1 := h.arg (o + 8) (by omega)
-    have hw2 := h.arg (o + 16) (by omega)
-    have hw3 := h.arg (o + 24) (by omega)
-    rw [hA1] at hw1
-    rw [hA2] at hw2
-    rw [hA3] at hw3
-    simp only [Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure, hw0, hw1, hw2, hw3,
-      Query.result, byteArrayReadPubkey], by query_reads⟩
+@[simp] theorem readKeyOf_eval (k : Query.Key ι) (x : Query.Inputs ι) :
+    (readKeyOf (l := l) k).eval x = .ok (k.get x) := rfl
+
+@[simp] theorem pubkeyField_eval (i : ι) (off : UInt64) (x : Query.Inputs ι) :
+    (pubkeyField (l := l) i off).eval x = .ok (byteArrayReadPubkey (x.acct i).data off.toNat) := rfl
 
 /-- Read a 32-byte `Pubkey` at dynamic offset `o` in the instruction data. -/
-@[inline] def argPubkeyAt (o : UInt64) : Query ι l Pubkey :=
+@[inline, dsl_unroll] def argPubkeyAt (o : UInt64) : Query ι l Pubkey :=
   ⟨fun p => do
       let w0 ← loadU64 p.ix.ptr o
       let w1 ← loadU64 p.ix.ptr (o + 8)
@@ -201,218 +186,197 @@ variable {ι : Type} {l : Nat}
     simp only [Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure, hw0, hw1, hw2, hw3,
       Query.result, byteArrayReadPubkey], by query_reads⟩
 
+/-- Read a 32-byte `Pubkey` at fixed offset `o` in the instruction data (`o + 32 ≤ l`). -/
+@[inline, dsl_unroll] def argPubkey (o : UInt64) : Query ι l Pubkey :=
+  argPubkeyAt o
+
+@[simp] theorem argPubkeyAt_eval (o : UInt64) (x : Query.Inputs ι) :
+    (argPubkeyAt (l := l) o).eval x = .ok (byteArrayReadPubkey x.ix o.toNat) := rfl
+
+@[simp] theorem argPubkey_eval (o : UInt64) (x : Query.Inputs ι) :
+    (argPubkey (l := l) o).eval x = .ok (byteArrayReadPubkey x.ix o.toNat) := rfl
+
+theorem argPubkey_bounded (o : UInt64) {x : Query.Inputs ι}
+    (fit : o.toNat + 32 ≤ l := by decide) (hL : l ≤ 10240 := by decide)
+    (hIx : l ≤ x.ix.size) :
+    (argPubkey (l := l) o).bounded x :=
+  ⟨Nat.le_trans fit hIx, by omega⟩
+
 /-! ### 3. Constant-Key & Zero-Key Comparisons in `Query` (Pure Scalar BPF) -/
 
 /-- Compare a 32-byte `Pubkey` field at `(i, off)` against a constant `expected : Pubkey`
     using 4 scalar `UInt64` comparisons (zero stack/heap allocation). -/
-@[inline] def pubkeyFieldEqConst (i : ι) (off : UInt64) (expected : Pubkey) : Query ι l Bool :=
-  ⟨fun p => do
-      let base := AccountView.dataPtr (p.slot i)
-      let w0 ← loadU64 base off
-      let w1 ← loadU64 base (off + 8)
-      let w2 ← loadU64 base (off + 16)
-      let w3 ← loadU64 base (off + 24)
-      Pure.pure (w0 == expected.w0 && w1 == expected.w1 && w2 == expected.w2 && w3 == expected.w3),
-    fun x => .ok (decide (byteArrayReadPubkey (x.acct i).data off.toNat = expected)),
-    fun x => Fits x i off 32, by
-    intro x p s h fit
-    obtain ⟨h0, _⟩ := fits_sub_of_fits32 fit (k := 0) (kn := 0) rfl (by decide)
-    obtain ⟨h1, hA1⟩ := fits_sub_of_fits32 fit (k := 8) (kn := 8) rfl (by decide)
-    obtain ⟨h2, hA2⟩ := fits_sub_of_fits32 fit (k := 16) (kn := 16) rfl (by decide)
-    obtain ⟨h3, hA3⟩ := fits_sub_of_fits32 fit (k := 24) (kn := 24) rfl (by decide)
-    have hw0 : loadU64 (AccountView.dataPtr (p.slot i)) off s =
-        .ok (byteArrayReadU64 (x.acct i).data off.toNat) s := h.word i off (by simpa using h0)
-    have hw1 := h.word i (off + 8) h1
-    have hw2 := h.word i (off + 16) h2
-    have hw3 := h.word i (off + 24) h3
-    rw [hA1] at hw1
-    rw [hA2] at hw2
-    rw [hA3] at hw3
-    simp only [Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure, hw0, hw1, hw2, hw3,
-      Query.result, byteArrayReadPubkey, pubkey_eq4_decide]
-    rfl, by query_reads⟩
+@[inline, dsl_unroll] def pubkeyFieldEqConst (i : ι) (off : UInt64) (expected : Pubkey) : Query ι l Bool :=
+  Query.bind (pubkeyField i off) (fun k => Query.pure (pubkeyEq4 k expected))
 
 /-- Check whether a 32-byte `Pubkey` field at `(i, off)` is `Pubkey.zero`
     (`(w0 ||| w1 ||| w2 ||| w3) == 0`, 3 BPF `or` + 1 `jeq`). -/
-@[inline] def pubkeyFieldIsZero (i : ι) (off : UInt64) : Query ι l Bool :=
-  ⟨fun p => do
-      let base := AccountView.dataPtr (p.slot i)
-      let w0 ← loadU64 base off
-      let w1 ← loadU64 base (off + 8)
-      let w2 ← loadU64 base (off + 16)
-      let w3 ← loadU64 base (off + 24)
-      Pure.pure ((w0 ||| w1 ||| w2 ||| w3) == 0),
-    fun x => .ok (decide (byteArrayReadPubkey (x.acct i).data off.toNat = Pubkey.zero)),
-    fun x => Fits x i off 32, by
-    intro x p s h fit
-    obtain ⟨h0, _⟩ := fits_sub_of_fits32 fit (k := 0) (kn := 0) rfl (by decide)
-    obtain ⟨h1, hA1⟩ := fits_sub_of_fits32 fit (k := 8) (kn := 8) rfl (by decide)
-    obtain ⟨h2, hA2⟩ := fits_sub_of_fits32 fit (k := 16) (kn := 16) rfl (by decide)
-    obtain ⟨h3, hA3⟩ := fits_sub_of_fits32 fit (k := 24) (kn := 24) rfl (by decide)
-    have hw0 : loadU64 (AccountView.dataPtr (p.slot i)) off s =
-        .ok (byteArrayReadU64 (x.acct i).data off.toNat) s := h.word i off (by simpa using h0)
-    have hw1 := h.word i (off + 8) h1
-    have hw2 := h.word i (off + 16) h2
-    have hw3 := h.word i (off + 24) h3
-    rw [hA1] at hw1
-    rw [hA2] at hw2
-    rw [hA3] at hw3
-    simp only [Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure, hw0, hw1, hw2, hw3,
-      Query.result, byteArrayReadPubkey, pubkey_or4_beq_zero]
-    rfl, by query_reads⟩
+@[inline, dsl_unroll] def pubkeyFieldIsZero (i : ι) (off : UInt64) : Query ι l Bool :=
+  Query.bind (pubkeyField i off) (fun k => Query.pure ((k.w0 ||| k.w1 ||| k.w2 ||| k.w3) == 0))
 
 /-- Check whether a 32-byte `Pubkey` field at `(i, off)` is non-zero. -/
-@[inline] def pubkeyFieldNonZero (i : ι) (off : UInt64) : Query ι l Bool :=
-  ⟨fun p => do
-      let base := AccountView.dataPtr (p.slot i)
-      let w0 ← loadU64 base off
-      let w1 ← loadU64 base (off + 8)
-      let w2 ← loadU64 base (off + 16)
-      let w3 ← loadU64 base (off + 24)
-      Pure.pure ((w0 ||| w1 ||| w2 ||| w3) != 0),
-    fun x => .ok (decide (byteArrayReadPubkey (x.acct i).data off.toNat ≠ Pubkey.zero)),
-    fun x => Fits x i off 32, by
-    intro x p s h fit
-    obtain ⟨h0, _⟩ := fits_sub_of_fits32 fit (k := 0) (kn := 0) rfl (by decide)
-    obtain ⟨h1, hA1⟩ := fits_sub_of_fits32 fit (k := 8) (kn := 8) rfl (by decide)
-    obtain ⟨h2, hA2⟩ := fits_sub_of_fits32 fit (k := 16) (kn := 16) rfl (by decide)
-    obtain ⟨h3, hA3⟩ := fits_sub_of_fits32 fit (k := 24) (kn := 24) rfl (by decide)
-    have hw0 : loadU64 (AccountView.dataPtr (p.slot i)) off s =
-        .ok (byteArrayReadU64 (x.acct i).data off.toNat) s := h.word i off (by simpa using h0)
-    have hw1 := h.word i (off + 8) h1
-    have hw2 := h.word i (off + 16) h2
-    have hw3 := h.word i (off + 24) h3
-    rw [hA1] at hw1
-    rw [hA2] at hw2
-    rw [hA3] at hw3
-    simp only [Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure, hw0, hw1, hw2, hw3,
-      Query.result, byteArrayReadPubkey, pubkey_or4_bne_zero]
-    rfl, by query_reads⟩
+@[inline, dsl_unroll] def pubkeyFieldNonZero (i : ι) (off : UInt64) : Query ι l Bool :=
+  Query.bind (pubkeyField i off) (fun k => Query.pure ((k.w0 ||| k.w1 ||| k.w2 ||| k.w3) != 0))
 
 /-- Compare any `Query.Key ι` (`.program`, `.account i`, `.owner i`, or `.field i off`)
     against a constant `expected : Pubkey` using 4 scalar `UInt64` comparisons. -/
-@[inline] def keyEqConst (k : Query.Key ι) (expected : Pubkey) : Query ι l Bool :=
-  ⟨fun p => do
-      let base := k.ptr p
-      let w0 ← loadU64 base 0
-      let w1 ← loadU64 base 8
-      let w2 ← loadU64 base 16
-      let w3 ← loadU64 base 24
-      Pure.pure (w0 == expected.w0 && w1 == expected.w1 && w2 == expected.w2 && w3 == expected.w3),
-    fun x => .ok (decide (k.get x = expected)),
-    fun x => k.fits x, by
-    intro x p s h fit
-    have hKey := h.key k fit
-    simp only [Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure, loadU64, rawLoadU64,
-      UInt64.add_zero, Query.result]
-    rw [pubkey_eq4_decide]
-    change SvmStep.ok (decide (readPubkey s (k.ptr p) = expected)) s = _
-    rw [hKey], by query_reads⟩
+@[inline, dsl_unroll] def keyEqConst (k : Query.Key ι) (expected : Pubkey) : Query ι l Bool :=
+  Query.bind (readKeyOf k) (fun pk => Query.pure (pubkeyEq4 pk expected))
 
 /-- Check whether any `Query.Key ι` equals `Pubkey.zero`. -/
-@[inline] def keyIsZero (k : Query.Key ι) : Query ι l Bool :=
-  ⟨fun p => do
-      let base := k.ptr p
-      let w0 ← loadU64 base 0
-      let w1 ← loadU64 base 8
-      let w2 ← loadU64 base 16
-      let w3 ← loadU64 base 24
-      Pure.pure ((w0 ||| w1 ||| w2 ||| w3) == 0),
-    fun x => .ok (decide (k.get x = Pubkey.zero)),
-    fun x => k.fits x, by
-    intro x p s h fit
-    have hKey := h.key k fit
-    simp only [Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure, loadU64, rawLoadU64,
-      UInt64.add_zero, Query.result]
-    rw [pubkey_or4_beq_zero]
-    change SvmStep.ok (decide (readPubkey s (k.ptr p) = Pubkey.zero)) s = _
-    rw [hKey], by query_reads⟩
+@[inline, dsl_unroll] def keyIsZero (k : Query.Key ι) : Query ι l Bool :=
+  Query.bind (readKeyOf k) (fun pk => Query.pure ((pk.w0 ||| pk.w1 ||| pk.w2 ||| pk.w3) == 0))
 
 /-- Check whether any `Query.Key ι` is non-zero. -/
-@[inline] def keyNonZero (k : Query.Key ι) : Query ι l Bool :=
-  ⟨fun p => do
-      let base := k.ptr p
-      let w0 ← loadU64 base 0
-      let w1 ← loadU64 base 8
-      let w2 ← loadU64 base 16
-      let w3 ← loadU64 base 24
-      Pure.pure ((w0 ||| w1 ||| w2 ||| w3) != 0),
-    fun x => .ok (decide (k.get x ≠ Pubkey.zero)),
-    fun x => k.fits x, by
-    intro x p s h fit
-    have hKey := h.key k fit
-    simp only [Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure, loadU64, rawLoadU64,
-      UInt64.add_zero, Query.result]
-    rw [pubkey_or4_bne_zero]
-    change SvmStep.ok (decide (readPubkey s (k.ptr p) ≠ Pubkey.zero)) s = _
-    rw [hKey], by query_reads⟩
+@[inline, dsl_unroll] def keyNonZero (k : Query.Key ι) : Query ι l Bool :=
+  Query.bind (readKeyOf k) (fun pk => Query.pure ((pk.w0 ||| pk.w1 ||| pk.w2 ||| pk.w3) != 0))
+
+@[simp] theorem pubkeyFieldEqConst_eval (i : ι) (off : UInt64) (expected : Pubkey) (x : Query.Inputs ι) :
+    (pubkeyFieldEqConst (l := l) i off expected).eval x =
+      .ok (decide (byteArrayReadPubkey (x.acct i).data off.toNat = expected)) := by
+  change Except.ok (pubkeyEq4 (byteArrayReadPubkey (x.acct i).data off.toNat) expected) = _
+  cases hPk : byteArrayReadPubkey (x.acct i).data off.toNat with
+  | mk w0 w1 w2 w3 => exact congrArg Except.ok (pubkey_eq4_decide w0 w1 w2 w3 expected)
+
+@[simp] theorem pubkeyFieldIsZero_eval (i : ι) (off : UInt64) (x : Query.Inputs ι) :
+    (pubkeyFieldIsZero (l := l) i off).eval x =
+      .ok (decide (byteArrayReadPubkey (x.acct i).data off.toNat = Pubkey.zero)) := by
+  cases hPk : byteArrayReadPubkey (x.acct i).data off.toNat with
+  | mk w0 w1 w2 w3 =>
+    change Except.ok (((byteArrayReadPubkey (x.acct i).data off.toNat).w0 ||| _ ||| _ ||| _) == 0) = _
+    rw [hPk]
+    exact congrArg Except.ok (pubkey_or4_beq_zero w0 w1 w2 w3)
+
+@[simp] theorem pubkeyFieldNonZero_eval (i : ι) (off : UInt64) (x : Query.Inputs ι) :
+    (pubkeyFieldNonZero (l := l) i off).eval x =
+      .ok (decide (byteArrayReadPubkey (x.acct i).data off.toNat ≠ Pubkey.zero)) := by
+  cases hPk : byteArrayReadPubkey (x.acct i).data off.toNat with
+  | mk w0 w1 w2 w3 =>
+    change Except.ok (((byteArrayReadPubkey (x.acct i).data off.toNat).w0 ||| _ ||| _ ||| _) != 0) = _
+    rw [hPk]
+    exact congrArg Except.ok (pubkey_or4_bne_zero w0 w1 w2 w3)
+
+@[simp] theorem keyEqConst_eval (k : Query.Key ι) (expected : Pubkey) (x : Query.Inputs ι) :
+    (keyEqConst (l := l) k expected).eval x = .ok (decide (k.get x = expected)) := by
+  change Except.ok (pubkeyEq4 (k.get x) expected) = _
+  cases hK : k.get x with
+  | mk w0 w1 w2 w3 => exact congrArg Except.ok (pubkey_eq4_decide w0 w1 w2 w3 expected)
+
+@[simp] theorem keyIsZero_eval (k : Query.Key ι) (x : Query.Inputs ι) :
+    (keyIsZero (l := l) k).eval x = .ok (decide (k.get x = Pubkey.zero)) := by
+  cases hK : k.get x with
+  | mk w0 w1 w2 w3 =>
+    change Except.ok (((k.get x).w0 ||| _ ||| _ ||| _) == 0) = _
+    rw [hK]
+    exact congrArg Except.ok (pubkey_or4_beq_zero w0 w1 w2 w3)
+
+@[simp] theorem keyNonZero_eval (k : Query.Key ι) (x : Query.Inputs ι) :
+    (keyNonZero (l := l) k).eval x = .ok (decide (k.get x ≠ Pubkey.zero)) := by
+  cases hK : k.get x with
+  | mk w0 w1 w2 w3 =>
+    change Except.ok (((k.get x).w0 ||| _ ||| _ ||| _) != 0) = _
+    rw [hK]
+    exact congrArg Except.ok (pubkey_or4_bne_zero w0 w1 w2 w3)
 
 /-! ### 4. Checked Guard Wrappers + `bounded` / `eval_ok_iff` / `eval_err_iff` -/
 
-@[inline] def requirePubkeyFieldEqConst (i : ι) (off : UInt64) (expected : Pubkey)
+@[inline, dsl_unroll] def requirePubkeyFieldEqConst (i : ι) (off : UInt64) (expected : Pubkey)
     (err : UInt64 := Err.invalidAccountData) : Query ι l Unit :=
   pubkeyFieldEqConst i off expected >>= fun ok => Query.check ok err
 
-@[inline] def requirePubkeyFieldIsZero (i : ι) (off : UInt64)
+@[inline, dsl_unroll] def requirePubkeyFieldIsZero (i : ι) (off : UInt64)
     (err : UInt64 := Err.invalidAccountData) : Query ι l Unit :=
   pubkeyFieldIsZero i off >>= fun ok => Query.check ok err
 
-@[inline] def requirePubkeyFieldNonZero (i : ι) (off : UInt64)
+@[inline, dsl_unroll] def requirePubkeyFieldNonZero (i : ι) (off : UInt64)
     (err : UInt64 := Err.invalidAccountData) : Query ι l Unit :=
   pubkeyFieldNonZero i off >>= fun ok => Query.check ok err
 
-@[inline] def requireKeyEqConst (k : Query.Key ι) (expected : Pubkey)
+@[inline, dsl_unroll] def requireKeyEqConst (k : Query.Key ι) (expected : Pubkey)
     (err : UInt64 := Err.invalidAccountData) : Query ι l Unit :=
   keyEqConst k expected >>= fun ok => Query.check ok err
 
-@[inline] def requireKeyIsZero (k : Query.Key ι)
+@[inline, dsl_unroll] def requireKeyIsZero (k : Query.Key ι)
     (err : UInt64 := Err.invalidAccountData) : Query ι l Unit :=
   keyIsZero k >>= fun ok => Query.check ok err
 
-@[inline] def requireKeyNonZero (k : Query.Key ι)
+@[inline, dsl_unroll] def requireKeyNonZero (k : Query.Key ι)
     (err : UInt64 := Err.invalidAccountData) : Query ι l Unit :=
   keyNonZero k >>= fun ok => Query.check ok err
+
+theorem pubkeyFieldEqConst_bounded (i : ι) (off : UInt64) (expected : Pubkey)
+    {x : Query.Inputs ι} (hFit : Fits x i off 32) :
+    (pubkeyFieldEqConst (l := l) i off expected).bounded x :=
+  ⟨hFit, fun _ _ => trivial⟩
+
+theorem pubkeyFieldIsZero_bounded (i : ι) (off : UInt64)
+    {x : Query.Inputs ι} (hFit : Fits x i off 32) :
+    (pubkeyFieldIsZero (l := l) i off).bounded x :=
+  ⟨hFit, fun _ _ => trivial⟩
+
+theorem pubkeyFieldNonZero_bounded (i : ι) (off : UInt64)
+    {x : Query.Inputs ι} (hFit : Fits x i off 32) :
+    (pubkeyFieldNonZero (l := l) i off).bounded x :=
+  ⟨hFit, fun _ _ => trivial⟩
+
+theorem keyEqConst_bounded (k : Query.Key ι) (expected : Pubkey)
+    {x : Query.Inputs ι} (hFit : k.fits x) :
+    (keyEqConst (l := l) k expected).bounded x :=
+  ⟨hFit, fun _ _ => trivial⟩
+
+theorem keyIsZero_bounded (k : Query.Key ι)
+    {x : Query.Inputs ι} (hFit : k.fits x) :
+    (keyIsZero (l := l) k).bounded x :=
+  ⟨hFit, fun _ _ => trivial⟩
+
+theorem keyNonZero_bounded (k : Query.Key ι)
+    {x : Query.Inputs ι} (hFit : k.fits x) :
+    (keyNonZero (l := l) k).bounded x :=
+  ⟨hFit, fun _ _ => trivial⟩
 
 theorem requirePubkeyFieldEqConst_bounded (i : ι) (off : UInt64) (expected : Pubkey) (err : UInt64)
     {x : Query.Inputs ι} (hFit : Fits x i off 32) :
     (requirePubkeyFieldEqConst (l := l) i off expected err).bounded x :=
-  ⟨hFit, fun _ _ => trivial⟩
+  ⟨pubkeyFieldEqConst_bounded i off expected hFit, fun _ _ => trivial⟩
 
 theorem requirePubkeyFieldIsZero_bounded (i : ι) (off err : UInt64)
     {x : Query.Inputs ι} (hFit : Fits x i off 32) :
     (requirePubkeyFieldIsZero (l := l) i off err).bounded x :=
-  ⟨hFit, fun _ _ => trivial⟩
+  ⟨pubkeyFieldIsZero_bounded i off hFit, fun _ _ => trivial⟩
 
 theorem requirePubkeyFieldNonZero_bounded (i : ι) (off err : UInt64)
     {x : Query.Inputs ι} (hFit : Fits x i off 32) :
     (requirePubkeyFieldNonZero (l := l) i off err).bounded x :=
-  ⟨hFit, fun _ _ => trivial⟩
+  ⟨pubkeyFieldNonZero_bounded i off hFit, fun _ _ => trivial⟩
 
 theorem requireKeyEqConst_bounded (k : Query.Key ι) (expected : Pubkey) (err : UInt64)
     {x : Query.Inputs ι} (hFit : k.fits x) :
     (requireKeyEqConst (l := l) k expected err).bounded x :=
-  ⟨hFit, fun _ _ => trivial⟩
+  ⟨keyEqConst_bounded k expected hFit, fun _ _ => trivial⟩
 
 theorem requireKeyIsZero_bounded (k : Query.Key ι) (err : UInt64)
     {x : Query.Inputs ι} (hFit : k.fits x) :
     (requireKeyIsZero (l := l) k err).bounded x :=
-  ⟨hFit, fun _ _ => trivial⟩
+  ⟨keyIsZero_bounded k hFit, fun _ _ => trivial⟩
 
 theorem requireKeyNonZero_bounded (k : Query.Key ι) (err : UInt64)
     {x : Query.Inputs ι} (hFit : k.fits x) :
     (requireKeyNonZero (l := l) k err).bounded x :=
-  ⟨hFit, fun _ _ => trivial⟩
+  ⟨keyNonZero_bounded k hFit, fun _ _ => trivial⟩
 
 theorem requirePubkeyFieldEqConst_eval_ok_iff (i : ι) (off : UInt64) (expected : Pubkey) (err : UInt64)
     (x : Query.Inputs ι) :
     (requirePubkeyFieldEqConst (l := l) i off expected err).eval x = .ok () ↔
       byteArrayReadPubkey (x.acct i).data off.toNat = expected := by
-  simp [requirePubkeyFieldEqConst, pubkeyFieldEqConst, Query.check, Query.query_bind]
+  simp [requirePubkeyFieldEqConst, Query.check, Query.query_bind]
 
 theorem requirePubkeyFieldEqConst_eval_err_iff (i : ι) (off : UInt64) (expected : Pubkey) (err : UInt64)
     (x : Query.Inputs ι) :
     (requirePubkeyFieldEqConst (l := l) i off expected err).eval x = .error err ↔
       byteArrayReadPubkey (x.acct i).data off.toNat ≠ expected := by
+  change ((pubkeyFieldEqConst (l := l) i off expected).eval x >>= fun ok =>
+    (Query.check (ι := ι) (l := l) ok err).eval x) = .error err ↔ _
+  rw [pubkeyFieldEqConst_eval]
   change (if decide (byteArrayReadPubkey (x.acct i).data off.toNat = expected) = true then Except.ok ()
     else Except.error err) = Except.error err ↔ _
   by_cases h : byteArrayReadPubkey (x.acct i).data off.toNat = expected
@@ -422,11 +386,14 @@ theorem requirePubkeyFieldEqConst_eval_err_iff (i : ι) (off : UInt64) (expected
 theorem requirePubkeyFieldIsZero_eval_ok_iff (i : ι) (off err : UInt64) (x : Query.Inputs ι) :
     (requirePubkeyFieldIsZero (l := l) i off err).eval x = .ok () ↔
       byteArrayReadPubkey (x.acct i).data off.toNat = Pubkey.zero := by
-  simp [requirePubkeyFieldIsZero, pubkeyFieldIsZero, Query.check, Query.query_bind]
+  simp [requirePubkeyFieldIsZero, Query.check, Query.query_bind]
 
 theorem requirePubkeyFieldIsZero_eval_err_iff (i : ι) (off err : UInt64) (x : Query.Inputs ι) :
     (requirePubkeyFieldIsZero (l := l) i off err).eval x = .error err ↔
       byteArrayReadPubkey (x.acct i).data off.toNat ≠ Pubkey.zero := by
+  change ((pubkeyFieldIsZero (l := l) i off).eval x >>= fun ok =>
+    (Query.check (ι := ι) (l := l) ok err).eval x) = .error err ↔ _
+  rw [pubkeyFieldIsZero_eval]
   change (if decide (byteArrayReadPubkey (x.acct i).data off.toNat = Pubkey.zero) = true then Except.ok ()
     else Except.error err) = Except.error err ↔ _
   by_cases h : byteArrayReadPubkey (x.acct i).data off.toNat = Pubkey.zero
@@ -436,23 +403,22 @@ theorem requirePubkeyFieldIsZero_eval_err_iff (i : ι) (off err : UInt64) (x : Q
 theorem requirePubkeyFieldNonZero_eval_ok_iff (i : ι) (off err : UInt64) (x : Query.Inputs ι) :
     (requirePubkeyFieldNonZero (l := l) i off err).eval x = .ok () ↔
       byteArrayReadPubkey (x.acct i).data off.toNat ≠ Pubkey.zero := by
-  simp [requirePubkeyFieldNonZero, pubkeyFieldNonZero, Query.check, Query.query_bind]
+  simp [requirePubkeyFieldNonZero, Query.check, Query.query_bind]
 
 theorem requireKeyEqConst_eval_ok_iff (k : Query.Key ι) (expected : Pubkey) (err : UInt64)
     (x : Query.Inputs ι) :
     (requireKeyEqConst (l := l) k expected err).eval x = .ok () ↔ k.get x = expected := by
-  simp [requireKeyEqConst, keyEqConst, Query.check, Query.query_bind]
+  simp [requireKeyEqConst, Query.check, Query.query_bind]
 
 theorem requireKeyIsZero_eval_ok_iff (k : Query.Key ι) (err : UInt64) (x : Query.Inputs ι) :
     (requireKeyIsZero (l := l) k err).eval x = .ok () ↔ k.get x = Pubkey.zero := by
-  simp [requireKeyIsZero, keyIsZero, Query.check, Query.query_bind]
+  simp [requireKeyIsZero, Query.check, Query.query_bind]
 
 theorem requireKeyNonZero_eval_ok_iff (k : Query.Key ι) (err : UInt64) (x : Query.Inputs ι) :
     (requireKeyNonZero (l := l) k err).eval x = .ok () ↔ k.get x ≠ Pubkey.zero := by
-  simp [requireKeyNonZero, keyNonZero, Query.check, Query.query_bind]
+  simp [requireKeyNonZero, Query.check, Query.query_bind]
 
 end PubkeyQueries
-
 /-! ### 5. 32-Byte `Pubkey` Writes (`putPubkey`) + Generic Readback & Frame Lemmas -/
 
 /-- Write a 32-byte `Pubkey` at byte offset `off` via 4 consecutive `LeanSVM.Writes.put` words. -/
