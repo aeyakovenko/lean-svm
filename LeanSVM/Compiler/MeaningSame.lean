@@ -574,8 +574,9 @@ structure State where
   /-- What `closeOrFail` has refused in the statement that is being proved. A refused attempt restores the goals but
   not this, and the next way to the statement comes to the same leaves. -/
   refused : Std.HashSet Asked := {}
-  /-- The questions, both terms and the number of splits left, for which `byTests?` has found no proof. It reads
-  nothing else, and a search asks the same again on most of its way: 19179 of 20621 questions in one statement. -/
+  /-- The questions, both terms and the number of splits left, for which `byTests?` has found no proof in the
+  statement that is being proved. It looks at nothing else of the walk, and a search asks the same again on most of
+  its way: 19179 of 20621 questions in one statement. -/
   untested : Std.HashSet (Expr × Expr × Nat) := {}
 
 abbrev SameM := ReaderT Env <| StateRefT State TacticM
@@ -5866,7 +5867,7 @@ private def localConstants (env : Environment) : Array Name := env.constants.map
 private def proveOne (prove : Name → MVarId → SameM Unit) (drain : Bool) (w : Work) : SameM Unit := do
   let (n, g, family) := w
   -- Each statement on its own, so that what it finds does not depend on what was proved on the same thread before.
-  modify fun s => { s with family, refused := {} }
+  modify fun s => { s with family, refused := {}, untested := {} }
   prove n g
   if drain then
     repeat
@@ -5891,7 +5892,7 @@ def apart {α : Type} [Inhabited α] (threads : Nat) (work : Array (Array MVarId
   let named ← env.named.mapM (·.get)
   let left := env.deadline - (← IO.getNumHeartbeats)
   -- The state that every statement starts from.
-  let start : State := { before with opened := #[], jumps := #[], lemmas := #[], failed := #[], gaveUp := 0, refused := {} }
+  let start : State := { before with opened := #[], jumps := #[], lemmas := #[], failed := #[], gaveUp := 0, refused := {}, untested := {} }
   let tacticContext ← readThe Tactic.Context
   let tacticState ← getThe Tactic.State
   let termContext ← readThe Term.Context
