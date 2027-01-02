@@ -114,16 +114,16 @@ def elabArguments : CommandElab := fun stx => do
       let o : Term := quote off
       match f.kind with
       | .u64 =>
-        gen line `(command| @[inline, dsl_unroll] def $reader:ident {$ι : Type} {$l : Nat}
+        gen line `(command| @[reducible, inline, dsl_unroll] def $reader:ident {$ι : Type} {$l : Nat}
           (fit : ($o : UInt64).toNat + 8 ≤ $l := by decide) : LeanSVM.Verify.Query $ι $l UInt64 :=
             LeanSVM.Verify.Query.arg $o fit)
       | .pubkey =>
-        gen line `(command| @[inline, dsl_unroll] def $reader:ident {$ι : Type} {$l : Nat}
+        gen line `(command| @[reducible, inline, dsl_unroll] def $reader:ident {$ι : Type} {$l : Nat}
           (fit : ($o : UInt64).toNat + 32 ≤ $l := by decide) (small : $l ≤ 10240 := by decide) :
             LeanSVM.Verify.Query $ι $l LeanSVM.Verify.Pubkey :=
               LeanSVM.Verify.DslPubkeyQuery.argPubkey $o fit small)
       | .u8 =>
-        gen line `(command| @[inline, dsl_unroll] def $reader:ident {$ι : Type} {$l : Nat}
+        gen line `(command| @[reducible, inline, dsl_unroll] def $reader:ident {$ι : Type} {$l : Nat}
           (_fit : ($o : UInt64).toNat + 1 ≤ $l := by decide) : LeanSVM.Verify.Query $ι $l UInt8 :=
             LeanSVM.Verify.Query.argByteAt $o)
   modifyEnv fun env => layoutExt.addEntry env (full, fields)
