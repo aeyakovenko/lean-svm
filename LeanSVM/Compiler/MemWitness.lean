@@ -20,6 +20,7 @@ open LeanSVM.Compiler.WitnessCommon
 inductive Fact where
   | inp (k : Nat)
   | num (n : Nat)
+  | numLe (n : Nat)
   deriving DecidableEq
 
 abbrev Facts := List (VReg × Fact)
@@ -30,6 +31,7 @@ def isInp : Option Fact → Bool
 
 def isNum : Option Fact → Bool
   | some (.num _) => true
+  | some (.numLe _) => true
   | _ => false
 
 def stepFacts (m : Facts) : Stmt → Facts
@@ -47,6 +49,7 @@ def stepFacts (m : Facts) : Stmt → Facts
     | some (.num n) =>
       let i := (signExt32 imm).toNat
       if i ≤ maxStep ∧ n + i ≤ maxOff then (d, .num (n + i)) :: killReg m d else killReg m d
+    | some (.numLe _) => killReg m d
     | none => killReg m d
   | s =>
     match stmtWriteVReg? s with
@@ -82,11 +85,34 @@ def checkStmts (q : VReg) : Facts → List Stmt → Bool
       | _ => true
     ok && (stmtWriteVReg? s != some q) && checkStmts q (stepFacts m s) rest
 
+/-- True when `r` is never a parameter or block parameter and every write to `r` in `f` is `constImm r v`. -/
+def isSafeConst (f : Func) (q r : VReg) (v : UInt64) : Bool :=
+  r != q && v.toNat ≤ maxOff &&
+    f.blocks.toList.all fun b =>
+      !b.params.toList.contains r &&
+      b.stmts.toList.all fun s =>
+        stmtWriteVReg? s != some r ||
+        match s with
+        | .constImm d w => d == r && w == v
+        | _ => false
+
+/-- Function-wide constant upper bounds that hold at every reachable point of `f`. -/
+def constFacts (f : Func) (q : VReg) : Facts :=
+  f.blocks.toList.flatMap fun b =>
+    b.stmts.toList.filterMap fun s =>
+      match s with
+      | .constImm d v => if isSafeConst f q d v then some (d, .numLe v.toNat) else none
+      | _ => none
+
+def initFacts (f : Func) (q : VReg) : Facts :=
+  (q, .inp 0) :: constFacts f q
+
 def checkMemArgs (p : Program) : Bool :=
   match p.entry.params.toList with
   | [q] =>
+    let init := initFacts p.entry q
     p.helpers.toList.isEmpty && p.rodata.size == 0 &&
-      p.entry.blocks.toList.all fun b => !b.params.toList.contains q && checkStmts q [(q, .inp 0)] b.stmts.toList
+      p.entry.blocks.toList.all fun b => !b.params.toList.contains q && checkStmts q init b.stmts.toList
   | _ => false
 
 private def FactsOk (ptr : UInt64) (m : Facts) (ir : IRState) : Prop :=
@@ -94,6 +120,7 @@ private def FactsOk (ptr : UInt64) (m : Facts) (ir : IRState) : Prop :=
     match f with
     | .inp k => k ≤ maxOff ∧ ir.vregs r = ptr + UInt64.ofNat k
     | .num n => n ≤ maxOff ∧ ir.vregs r = UInt64.ofNat n
+    | .numLe n => n ≤ maxOff ∧ (ir.vregs r).toNat ≤ n
 
 private theorem factsOk_setVReg {ptr : UInt64} {m : Facts} {ir : IRState} {d : VReg} {v : UInt64}
     (hOk : FactsOk ptr m ir) : FactsOk ptr (killReg m d) (ir.setVReg d v) := by
@@ -105,12 +132,14 @@ private theorem factsOk_setVReg {ptr : UInt64} {m : Facts} {ir : IRState} {d : V
   cases f with
   | inp k => exact ⟨h.1, hEq.trans h.2⟩
   | num n => exact ⟨h.1, hEq.trans h.2⟩
+  | numLe n => exact ⟨h.1, hEq ▸ h.2⟩
 
 private theorem factsOk_cons {ptr : UInt64} {m : Facts} {ir : IRState} {d : VReg} {f : Fact}
     (hOk : FactsOk ptr m ir)
     (hd : match f with
       | .inp k => k ≤ maxOff ∧ ir.vregs d = ptr + UInt64.ofNat k
-      | .num n => n ≤ maxOff ∧ ir.vregs d = UInt64.ofNat n) :
+      | .num n => n ≤ maxOff ∧ ir.vregs d = UInt64.ofNat n
+      | .numLe n => n ≤ maxOff ∧ (ir.vregs d).toNat ≤ n) :
     FactsOk ptr ((d, f) :: m) ir := by
   intro r f' hr
   simp only [List.lookup] at hr
@@ -141,6 +170,7 @@ private theorem factsOk_retState {ptr : UInt64} {m : Facts} {ir : IRState}
     cases f with
     | inp k => exact ⟨h.1, hEq.trans h.2⟩
     | num n => exact ⟨h.1, hEq.trans h.2⟩
+    | numLe n => exact ⟨h.1, hEq ▸ h.2⟩
 
 private theorem factsOk_evalIRStmt {ptr : UInt64} {m : Facts} {s : Stmt} {ir ir' : IRState}
     (hOk : FactsOk ptr m ir) (hEval : evalIRStmt s ir = some ir') :
@@ -167,6 +197,7 @@ private theorem factsOk_evalIRStmt {ptr : UInt64} {m : Facts} {s : Stmt} {ir ir'
       cases f with
       | inp k => exact ⟨hf.1, by simp [IRState.setVReg, hf.2]⟩
       | num n => exact ⟨hf.1, by simp [IRState.setVReg, hf.2]⟩
+      | numLe n => exact ⟨hf.1, by simp [IRState.setVReg, hf.2]⟩
   | binImm op d src imm =>
     simp only [evalIRStmt] at hEval
     split at hEval
@@ -190,6 +221,7 @@ private theorem factsOk_evalIRStmt {ptr : UInt64} {m : Facts} {s : Stmt} {ir ir'
               BinOp.toAluOp, evalAlu64, Bool.false_eq_true, hf.2]
             rw [UInt64.ofNat_add, UInt64.ofNat_toNat, UInt64.add_assoc]
           · exact factsOk_setVReg hOk
+        | numLe _ => simp only [stepFacts, hL]; exact factsOk_setVReg hOk
         | num n =>
           simp only [stepFacts, hL]
           split
@@ -256,7 +288,7 @@ private theorem checkStmts_writes {q : VReg} (ss : List Stmt) (m : Facts)
 private theorem check_parts {p : Program} (hC : checkMemArgs p = true) :
     ∃ q, p.entry.params.toList = [q] ∧ p.helpers.toList = [] ∧ p.rodata.size = 0 ∧
       ∀ b ∈ p.entry.blocks.toList, q ∉ b.params.toList ∧
-        checkStmts q [(q, .inp 0)] b.stmts.toList = true := by
+        checkStmts q (initFacts p.entry q) b.stmts.toList = true := by
   unfold checkMemArgs at hC
   cases hp : p.entry.params.toList with
   | nil => simp [hp] at hC
@@ -273,57 +305,182 @@ private theorem bindBlockParams_keeps {ps args : Array VReg} {ir : IRState} {q :
     (hq : q ∉ ps.toList) : (bindBlockParams ps args ir).vregs q = ir.vregs q :=
   bindParallelVals_vregs_not_mem ir _ q (fun _ _ h e => hq (e ▸ (List.of_mem_zip h).1))
 
+private theorem mem_constFacts {f : Func} {q r : VReg} {fa : Fact}
+    (h : (r, fa) ∈ constFacts f q) :
+    ∃ v : UInt64, fa = .numLe v.toNat ∧ isSafeConst f q r v = true := by
+  unfold constFacts at h
+  simp only [List.mem_flatMap, List.mem_filterMap] at h
+  obtain ⟨_, _, s, _, hs⟩ := h
+  cases s with
+  | constImm d v =>
+    dsimp only at hs
+    split at hs
+    · rename_i hSafe
+      cases hs
+      exact ⟨v, rfl, hSafe⟩
+    · cases hs
+  | _ => cases hs
+
+private theorem safeConst_parts {f : Func} {q r : VReg} {v : UInt64} (h : isSafeConst f q r v = true) :
+    r ≠ q ∧ v.toNat ≤ maxOff ∧
+      ∀ b ∈ f.blocks.toList, r ∉ b.params.toList ∧
+        ∀ s ∈ b.stmts.toList, stmtWriteVReg? s ≠ some r ∨ s = .constImm r v := by
+  unfold isSafeConst at h
+  simp only [Bool.and_eq_true, bne_iff_ne, decide_eq_true_eq, List.all_eq_true] at h
+  refine ⟨h.1.1, h.1.2, fun b hb => ?_⟩
+  have hb' := h.2 b hb
+  refine ⟨by simpa [List.contains_iff_mem] using hb'.1, fun s hs => ?_⟩
+  have hs' := hb'.2 s hs
+  rcases Bool.or_eq_true _ _ |>.mp hs' with hNe | hEq
+  · exact .inl (bne_iff_ne.mp hNe)
+  · cases s with
+    | constImm d w =>
+      simp only [Bool.and_eq_true, beq_iff_eq] at hEq
+      exact .inr (by rw [hEq.1, hEq.2])
+    | _ => simp at hEq
+
+private theorem safeConst_evalIRStmt {f : Func} {q r : VReg} {v : UInt64}
+    (hSafe : isSafeConst f q r v = true) {b : Block} (hb : b ∈ f.blocks.toList)
+    {s : Stmt} (hs : s ∈ b.stmts.toList) {ir ir' : IRState}
+    (hEval : evalIRStmt s ir = some ir') (hPrev : (ir.vregs r).toNat ≤ v.toNat) :
+    (ir'.vregs r).toNat ≤ v.toNat := by
+  rcases ((safeConst_parts hSafe).2.2 b hb).2 s hs with hNe | rfl
+  · rw [evalIRStmt_keeps hEval hNe]; exact hPrev
+  · simp only [evalIRStmt, Option.some.injEq] at hEval
+    subst hEval
+    simp [IRState.setVReg]
+
+private theorem safeConst_progStmts {p : Program} {fuel : Nat} {q r : VReg} {v : UInt64}
+    (hH : p.helpers.toList = []) (hSafe : isSafeConst p.entry q r v = true)
+    {b : Block} (hb : b ∈ p.entry.blocks.toList)
+    (ss : List Stmt) (hSub : ∀ s ∈ ss, s ∈ b.stmts.toList)
+    (ir ir' : IRState) (env env' : Host)
+    (h : evalIRProgBlocks.evalIRProgStmts p solanaSyscallSem fuel ss ir env = some (ir', env'))
+    (hPrev : (ir.vregs r).toNat ≤ v.toNat) :
+    (ir'.vregs r).toNat ≤ v.toNat := by
+  induction ss generalizing ir env with
+  | nil =>
+    simp only [evalIRProgBlocks.evalIRProgStmts, Option.some.injEq, Prod.mk.injEq] at h
+    rcases h with ⟨rfl, rfl⟩
+    exact hPrev
+  | cons s rest ih =>
+    have hsMem : s ∈ b.stmts.toList := hSub s (List.mem_cons_self ..)
+    have hRest : ∀ s' ∈ rest, s' ∈ b.stmts.toList := fun s' h' => hSub s' (List.mem_cons_of_mem _ h')
+    cases s with
+    | syscall dst sym args =>
+      simp only [evalIRProgBlocks.evalIRProgStmts] at h
+      cases hc : solanaSyscallSem.call sym (evalCallArgs ir args) ir.mem env with
+      | none => simp [hc] at h
+      | some res =>
+        rcases res with ⟨rv, mem', env1⟩
+        simp only [hc] at h
+        have hNe : stmtWriteVReg? (.syscall dst sym args) ≠ some r := by
+          rcases ((safeConst_parts hSafe).2.2 b hb).2 _ hsMem with h1 | h1
+          · exact h1
+          · cases h1
+        have hEq : (retState ir dst rv mem').vregs r = ir.vregs r := retState_keeps (dst := dst) hNe
+        exact ih hRest _ _ h (by simpa [retState] using hEq ▸ hPrev)
+    | call dst name args =>
+      simp only [evalIRProgBlocks.evalIRProgStmts, hH, List.find?_nil] at h
+      cases h
+    | callTagWord dst tag word args =>
+      simp only [evalIRProgBlocks.evalIRProgStmts, hH, List.find?_nil] at h
+      cases h
+    | _ =>
+      simp only [evalIRProgBlocks.evalIRProgStmts] at h
+      cases he : evalIRStmt _ ir with
+      | none => rw [he] at h; cases h
+      | some ir1 =>
+        rw [he] at h
+        exact ih hRest _ _ h (safeConst_evalIRStmt hSafe hb hsMem he hPrev)
+
+private theorem lookup_mem : ∀ {l : Facts} {r : VReg} {fa : Fact}, l.lookup r = some fa → (r, fa) ∈ l
+  | [], _, _, h => by cases h
+  | (k, v) :: tl, r, fa, h => by
+    simp only [List.lookup_cons] at h
+    split at h
+    · rename_i heq
+      have hrk : r = k := beq_iff_eq.mp heq
+      subst hrk; cases h; exact List.mem_cons_self ..
+    · exact List.mem_cons_of_mem _ (lookup_mem h)
+
+private theorem lookup_initFacts_ok {f : Func} {q : VReg} {ptr : UInt64} {ir : IRState}
+    (hQ : ir.vregs q = ptr)
+    (hC : ∀ r v, isSafeConst f q r v = true → (ir.vregs r).toNat ≤ v.toNat) :
+    FactsOk ptr (initFacts f q) ir := by
+  intro r fa hr
+  unfold initFacts at hr
+  simp only [List.lookup_cons] at hr
+  split at hr
+  · rename_i heq
+    have hrq : r = q := beq_iff_eq.mp heq
+    subst hrq
+    cases hr
+    exact ⟨Nat.zero_le _, by simp [hQ]⟩
+  · have hMem : (r, fa) ∈ constFacts f q := lookup_mem hr
+    obtain ⟨v, rfl, hSafe⟩ := mem_constFacts hMem
+    exact ⟨(safeConst_parts hSafe).2.1, hC r v hSafe⟩
+
 private theorem irReach_inv {p : Program} {x : Input} {q : VReg}
     (hq : p.entry.params.toList = [q]) (hH : p.helpers.toList = [])
     (hB : ∀ b ∈ p.entry.blocks.toList, q ∉ b.params.toList ∧
-      checkStmts q [(q, .inp 0)] b.stmts.toList = true)
+      checkStmts q (initFacts p.entry q) b.stmts.toList = true)
     {f : Func} {loc : Location} {ir : IRState} {env : Host}
     (hr : IRReach p x f loc ir env) :
     f = p.entry ∧ ir.vregs q = x.ptr ∧
+      (∀ r v, isSafeConst p.entry q r v = true → (ir.vregs r).toNat ≤ v.toNat) ∧
       match loc with
       | .block _ => True
       | .stmts ss => ∃ b ∈ p.entry.blocks.toList, ∃ pre, b.stmts.toList = pre ++ ss ∧
-          FactsOk x.ptr (pre.foldl stepFacts [(q, .inp 0)]) ir := by
+          FactsOk x.ptr (pre.foldl stepFacts (initFacts p.entry q)) ir := by
   induction hr with
   | entry =>
-    refine ⟨rfl, ?_, trivial⟩
-    simp only [initFuncIRState, hq, List.zip_cons_cons, List.zip_nil_left, bindParallelVals,
-      IRState.setVReg, beq_self_eq_true, ↓reduceIte]
+    refine ⟨rfl, ?_, ?_, trivial⟩
+    · simp only [initFuncIRState, hq, List.zip_cons_cons, List.zip_nil_left, bindParallelVals,
+        IRState.setVReg, beq_self_eq_true, ↓reduceIte]
+    · intro r v hSafe
+      have hNe : r ≠ q := (safeConst_parts hSafe).1
+      simp only [initFuncIRState, hq, List.zip_cons_cons, List.zip_nil_left, bindParallelVals,
+        IRState.setVReg, beq_false_of_ne hNe, Bool.false_eq_true, ↓reduceIte, UInt64.toNat_zero]
+      exact Nat.zero_le _
   | body _ hFind ih =>
-    obtain ⟨rfl, hP, _⟩ := ih
+    obtain ⟨rfl, hP, hC, _⟩ := ih
     have hb := List.mem_of_find?_eq_some hFind
-    refine ⟨rfl, hP, _, hb, [], rfl, ?_⟩
-    intro r f hr
-    simp only [List.foldl_nil, List.lookup_cons] at hr
-    split at hr
-    · rename_i heq
-      have hrq : r = q := beq_iff_eq.mp heq
-      subst hrq
-      cases hr
-      exact ⟨Nat.zero_le _, by simp [hP]⟩
-    · cases hr
+    exact ⟨rfl, hP, hC, _, hb, [], rfl, lookup_initFacts_ok hP hC⟩
   | @plain _ s _ _ _ _ _ hEval ih =>
-    obtain ⟨rfl, hP, b, hb, pre, hEq, hOk⟩ := ih
-    have hW := checkStmts_writes _ _ (hB b hb).2 s (by rw [hEq]; simp)
-    refine ⟨rfl, (evalIRStmt_keeps hEval hW).trans hP, b, hb, pre ++ [s], by simp [hEq], ?_⟩
+    obtain ⟨rfl, hP, hC, b, hb, pre, hEq, hOk⟩ := ih
+    have hsMem : s ∈ b.stmts.toList := by rw [hEq]; simp
+    have hW := checkStmts_writes _ _ (hB b hb).2 s hsMem
+    refine ⟨rfl, (evalIRStmt_keeps hEval hW).trans hP,
+      fun r v hSafe => safeConst_evalIRStmt hSafe hb hsMem hEval (hC r v hSafe),
+      b, hb, pre ++ [s], by simp [hEq], ?_⟩
     rw [List.foldl_append]
     exact factsOk_evalIRStmt hOk hEval
   | @syscall _ dst sym args _ _ _ _ _ _ _ _ ih =>
-    obtain ⟨rfl, hP, b, hb, pre, hEq, hOk⟩ := ih
-    have hW := checkStmts_writes _ _ (hB b hb).2 (.syscall dst sym args) (by rw [hEq]; simp)
-    refine ⟨rfl, (retState_keeps hW).trans hP, b, hb, pre ++ [.syscall dst sym args], by simp [hEq], ?_⟩
-    rw [List.foldl_append]
-    exact factsOk_retState hOk
+    obtain ⟨rfl, hP, hC, b, hb, pre, hEq, hOk⟩ := ih
+    have hsMem : Stmt.syscall dst sym args ∈ b.stmts.toList := by rw [hEq]; simp
+    have hW := checkStmts_writes _ _ (hB b hb).2 (.syscall dst sym args) hsMem
+    refine ⟨rfl, (retState_keeps hW).trans hP, fun r v hSafe => ?_,
+      b, hb, pre ++ [.syscall dst sym args], by simp [hEq], ?_⟩
+    · have hNe : stmtWriteVReg? (.syscall dst sym args) ≠ some r := by
+        rcases ((safeConst_parts hSafe).2.2 b hb).2 _ hsMem with h | h
+        · exact h
+        · cases h
+      rw [retState_keeps (dst := dst) hNe]; exact hC r v hSafe
+    · rw [List.foldl_append]
+      exact factsOk_retState hOk
   | callee _ hFind _ _ => rw [hH] at hFind; cases hFind
   | resume _ hFind _ _ _ => rw [hH] at hFind; cases hFind
   | calleeTagWord _ hFind _ _ => rw [hH] at hFind; cases hFind
   | resumeTagWord _ hFind _ _ _ => rw [hH] at hFind; cases hFind
   | jump _ hFind hStmts _ hTb _ ih =>
-    obtain ⟨rfl, hP, _⟩ := ih
+    obtain ⟨rfl, hP, hC, _⟩ := ih
     have hb := List.mem_of_find?_eq_some hFind
     have hKeep := progStmts_keeps hH _ (checkStmts_writes _ _ (hB _ hb).2) _ _ _ _ hStmts
     have hTbMem := List.mem_of_find?_eq_some hTb
-    exact ⟨rfl, (bindBlockParams_keeps (hB _ hTbMem).1).trans (hKeep.trans hP), trivial⟩
+    refine ⟨rfl, (bindBlockParams_keeps (hB _ hTbMem).1).trans (hKeep.trans hP), fun r v hSafe => ?_, trivial⟩
+    rw [bindBlockParams_keeps ((safeConst_parts hSafe).2.2 _ hTbMem).1]
+    exact safeConst_progStmts hH hSafe hb _ (fun _ hs => hs) _ _ _ _ hStmts (hC r v hSafe)
 
 private theorem lookup_inp {ptr : UInt64} {m : Facts} {ir : IRState} {r : VReg}
     (hOk : FactsOk ptr m ir) (h : isInp (m.lookup r) = true) :
@@ -334,6 +491,7 @@ private theorem lookup_inp {ptr : UInt64} {m : Facts} {ir : IRState} {r : VReg}
     cases f with
     | inp k => exact ⟨k, (hOk r (.inp k) hL).1, (hOk r (.inp k) hL).2⟩
     | num _ => simp [hL, isInp] at h
+    | numLe _ => simp [hL, isInp] at h
 
 private theorem lookup_num {ptr : UInt64} {m : Facts} {ir : IRState} {r : VReg}
     (hOk : FactsOk ptr m ir) (h : isNum (m.lookup r) = true) :
@@ -343,6 +501,9 @@ private theorem lookup_num {ptr : UInt64} {m : Facts} {ir : IRState} {r : VReg}
   | some f =>
     cases f with
     | num n => exact ⟨n, (hOk r (.num n) hL).1, (hOk r (.num n) hL).2⟩
+    | numLe n =>
+      have ⟨hle, hle2⟩ := hOk r (.numLe n) hL
+      exact ⟨(ir.vregs r).toNat, Nat.le_trans hle2 hle, UInt64.ofNat_toNat.symm⟩
     | inp _ => simp [hL, isNum] at h
 
 private theorem inp_toNat {k : Nat} (hk : k ≤ maxOff) :
@@ -409,7 +570,7 @@ theorem hostSyscallExtraWitness_of_check {p : Program} {ec : FuncCert} {hs : Lis
       memcmpHost := ?_ }
   · -- sol_memcpy_
     intro _ f fc d saved dst args ss D ir env hr hAct hD _ _ _
-    obtain ⟨_, _, b, hb, pre, hEq, hOk⟩ := irReach_inv hq hH hB (reach_to_irReach hr.toReach)
+    obtain ⟨_, _, _, b, hb, pre, hEq, hOk⟩ := irReach_inv hq hH hB (reach_to_irReach hr.toReach)
     have hBlk := checkStmts_append pre _ _ (hEq ▸ (hB b hb).2)
     simp only [checkStmts, checkMemCall, Bool.and_eq_true] at hBlk
     have hCall := hBlk.1.1
@@ -452,7 +613,7 @@ theorem hostSyscallExtraWitness_of_check {p : Program} {ec : FuncCert} {hs : Lis
             omega
   · -- sol_memset_
     intro _ f fc d saved dst args ss D ir env hr hAct hD _ _ _
-    obtain ⟨_, _, b, hb, pre, hEq, hOk⟩ := irReach_inv hq hH hB (reach_to_irReach hr.toReach)
+    obtain ⟨_, _, _, b, hb, pre, hEq, hOk⟩ := irReach_inv hq hH hB (reach_to_irReach hr.toReach)
     have hBlk := checkStmts_append pre _ _ (hEq ▸ (hB b hb).2)
     simp only [checkStmts, checkMemCall, Bool.and_eq_true] at hBlk
     have hCall := hBlk.1.1
@@ -471,8 +632,7 @@ theorem hostSyscallExtraWitness_of_check {p : Program} {ec : FuncCert} {hs : Lis
         have hR2 : args[2] = r2 := (Array.getElem?_eq_some_iff.mp hA2).2
         have he0 : (evalCallArgs ir args).1 = ACC_MEM_LO + UInt64.ofNat k0 := by
           simp [evalCallArgs, hLt0, hR0, hv0, hPtr]
-        have he2 : (evalCallArgs ir args).2.2.1 = UInt64.ofNat n := by
-          simp [evalCallArgs, hLt2, hR2, hv2]
+        have he2 : (evalCallArgs ir args).2.2.1 = UInt64.ofNat n := by          simp [evalCallArgs, hLt2, hR2, hv2]
         have ht0 := inp_toNat hk0
         have ht2 := num_toNat hn
         intro addr hProt ⟨j, hj, hEqA⟩
@@ -486,7 +646,7 @@ theorem hostSyscallExtraWitness_of_check {p : Program} {ec : FuncCert} {hs : Lis
         omega
   · -- sol_memcmp_
     intro _ f fc d saved dst args ss D ir env hr hAct hD _ _ _
-    obtain ⟨_, _, b, hb, pre, hEq, hOk⟩ := irReach_inv hq hH hB (reach_to_irReach hr.toReach)
+    obtain ⟨_, _, _, b, hb, pre, hEq, hOk⟩ := irReach_inv hq hH hB (reach_to_irReach hr.toReach)
     have hBlk := checkStmts_append pre _ _ (hEq ▸ (hB b hb).2)
     simp only [checkStmts, checkMemCall, Bool.and_eq_true] at hBlk
     have hCall := hBlk.1.1

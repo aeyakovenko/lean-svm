@@ -206,9 +206,53 @@ def memcmpEntry (input : Ptr) : SolanaM Unit := do
   let r ← loadU32 (input + 128) 0
   rawStoreU64 (input + 136) r.toUInt64
 
+/-- Copies 16 bytes from account memory into a `stackAlloc` buffer via `sol_memcpy_`. -/
+def memcpyBufferEntry (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 input
+  SolanaM.require (n != 0) 1
+  let buf ← stackAlloc 16
+  memcpy buf (input + 96) 16
+  let w ← loadU64 buf 0
+  rawStoreU64 (input + 128) w
+
+/-- Fills a 16-byte `stackAlloc` buffer via `sol_memset_` and stores its first word. -/
+def memsetBufferEntry (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 input
+  SolanaM.require (n != 0) 1
+  let buf ← stackAlloc 16
+  sysMemset buf 7 16
+  let w ← loadU64 buf 0
+  rawStoreU64 (input + 96) w
+
+/-- Fills a `stackAlloc` buffer, compares it against account memory via `sol_memcmp_` into a second `stackAlloc` buffer. -/
+def memcmpBufferEntry (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 input
+  SolanaM.require (n != 0) 1
+  let buf ← stackAlloc 16
+  let res ← stackAlloc 8
+  sysMemset buf 7 16
+  sysMemcmp buf (input + 96) 16 res
+  let r ← loadU32 res 0
+  rawStoreU64 (input + 128) r.toUInt64
+
 /-- Negative test: `sol_memcpy_` with an input-controlled length must be refused by `--kernel-proof`. -/
 def memcpyUnboundedEntry (input : Ptr) : SolanaM Unit := do
   let n ← rawLoadU64 input
   memcpy (input + 128) (input + 96) n
+
+/-- Negative test: `sol_memcpy_` overflowing an 8-byte `stackAlloc` buffer must be refused by `--kernel-proof`. -/
+def memcpyBufferOverflowEntry (input : Ptr) : SolanaM Unit := do
+  let buf ← stackAlloc 8
+  memcpy buf (input + 96) 16
+  let w ← loadU64 buf 0
+  rawStoreU64 (input + 128) w
+
+/-- Negative test: `sol_memcpy_` reading from an unchecked pointer into a `stackAlloc` buffer must be refused. -/
+def memcpyBufferBadSrcEntry (input : Ptr) : SolanaM Unit := do
+  let buf ← stackAlloc 16
+  let bad ← rawLoadU64 input
+  memcpy buf bad 16
+  let w ← loadU64 buf 0
+  rawStoreU64 (input + 128) w
 
 end LeanSVM.Svm.CertSyscallProg
