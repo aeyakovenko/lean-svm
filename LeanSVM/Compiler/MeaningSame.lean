@@ -6315,6 +6315,33 @@ theorem pubkeyEq_total (p q : Ptr) (s : SvmState) : ∃ a s', pubkeyEq p q s = S
 
 theorem neverErr0_pure {α : Type} (a : α) : NeverErr0 (SolanaM.pure a) := neverErr0_total fun s => ⟨a, s, rfl⟩
 
+
+theorem neverErr0_sysMemcpy (dst src len : UInt64) : NeverErr0 (sysMemcpy dst src len) := by
+  intro s e s' h
+  unfold sysMemcpy at h
+  split at h
+  · cases h
+    decide
+  · split at h
+    · cases h
+    · cases h
+
+theorem neverErr0_sysMemset (dst val len : UInt64) : NeverErr0 (sysMemset dst val len) := by
+  intro s e s' h
+  unfold sysMemset at h
+  split at h
+  · cases h
+    decide
+  · cases h
+
+theorem neverErr0_sysMemcmp (a b len res : UInt64) : NeverErr0 (sysMemcmp a b len res) := by
+  intro s e s' h
+  unfold sysMemcmp at h
+  split at h
+  · cases h
+    decide
+  · cases h
+
 theorem neverErr0_sysSetReturnData (p len : UInt64) : NeverErr0 (sysSetReturnData p len) := by
   intro s e s' h
   unfold sysSetReturnData at h
@@ -6442,6 +6469,9 @@ macro_rules
                  | with_reducible exact NeverErr0.fail (by decide)
                  | with_reducible exact NeverErr0.fail (by assumption)
                  | with_reducible exact neverErr0_sysSetReturnData _ _
+                 | with_reducible exact neverErr0_sysMemcpy _ _ _
+                 | with_reducible exact neverErr0_sysMemset _ _ _
+                 | with_reducible exact neverErr0_sysMemcmp _ _ _ _
                  | with_reducible exact neverErr0_sysSha256 _ _ _
                  | with_reducible exact neverErr0_sysGetClock _
                  | with_reducible exact neverErr0_sysGetRent _

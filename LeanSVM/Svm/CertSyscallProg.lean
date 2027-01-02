@@ -185,4 +185,30 @@ def logUnitsBufferEntry (input : Ptr) : SolanaM Unit := do
   let m ← loadU64 buf 0
   rawStoreU64 (input + 96) m
 
+/-- Copies 16 bytes inside account memory via `sol_memcpy_`. -/
+def memcpyEntry (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 input
+  SolanaM.require (n != 0) 1
+  memcpy (input + 128) (input + 96) 16
+
+/-- Fills 16 bytes inside account memory via `sol_memset_`, then stores a word after it. -/
+def memsetEntry (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 input
+  SolanaM.require (n != 0) 1
+  sysMemset (input + 96) 7 16
+  rawStoreU64 (input + 120) n
+
+/-- Compares two 16-byte slices in account memory via `sol_memcmp_` and stores the result. -/
+def memcmpEntry (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 input
+  SolanaM.require (n != 0) 1
+  sysMemcmp (input + 96) (input + 112) 16 (input + 128)
+  let r ← loadU32 (input + 128) 0
+  rawStoreU64 (input + 136) r.toUInt64
+
+/-- Negative test: `sol_memcpy_` with an input-controlled length must be refused by `--kernel-proof`. -/
+def memcpyUnboundedEntry (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 input
+  memcpy (input + 128) (input + 96) n
+
 end LeanSVM.Svm.CertSyscallProg
