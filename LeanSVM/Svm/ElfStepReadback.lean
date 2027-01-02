@@ -33,6 +33,8 @@ structure ElfLoads (so t r : ByteArray) : Prop where
   padded : ∃ n, (elfRodata so).data = r.data ++ Array.replicate n 0
   empty : r.size = 0 → elfRodata so = ByteArray.empty
   short : (elfRodata so).size ≤ r.size + 16
+  mapped : roMappedSize (elfRodata so) = roMappedSize r
+  fileSize : roMappedSize r = if elfReadLE so 56 2 = 2 then elfReadLE so 96 8 else 0
   accepted : verifyCertifiedElfBytes so t (elfRodata so) = .ok ()
 
 theorem elfLoads (so t r : ByteArray) (h : verifyCertifiedElfBytes so t r = .ok ()) : ElfLoads so t r := by
@@ -56,7 +58,7 @@ theorem elfLoads (so t r : ByteArray) (h : verifyCertifiedElfBytes so t r = .ok 
     have again : verifyCertifiedElfBytes so t (elfRodata so) = .ok () := by
       rw [hRo, ← hr0]
       exact h0
-    refine ⟨?_, ⟨0, by simp [hRo, hr0]⟩, fun _ => hRo, by simp [hRo], again⟩
+    refine ⟨?_, ⟨0, by simp [hRo, hr0]⟩, fun _ => hRo, by simp [hRo], by rw [hRo, hr0], by simp [roMappedSize, hr, hPh], again⟩
     have off : elfReadLE so (64 + 56 * elfReadLE so 56 2 - 56 + 8) 8 = 120 := by
       rw [hPh]
       exact seg.1.1.1.1.1.2
@@ -100,7 +102,12 @@ theorem elfLoads (so t r : ByteArray) (h : verifyCertifiedElfBytes so t r = .ok 
       simp only [ByteArray.data_extract]
       rw [Array.extract_append_extract, show min 184 (184 + r.size) = 184 by omega,
         show max (184 + r.size) (176 + (r.size + 15) / 8 * 8) = 176 + (r.size + 15) / 8 * 8 by omega]
-    refine ⟨?_, ⟨_, split.trans (by rw [data_zeros _ hSuf])⟩, fun e => absurd e hr, by omega, ?_⟩
+    have mapped : roMappedSize (elfRodata so) = roMappedSize r := by
+      unfold roMappedSize
+      rw [roSize]
+      split <;> omega
+    refine ⟨?_, ⟨_, split.trans (by rw [data_zeros _ hSuf])⟩, fun e => absurd e hr, by omega,
+      mapped, by rw [ite_eq_left hPh]; exact (ite_eq_right hr).trans hRoLen.symm, ?_⟩
     · have off : elfReadLE so (64 + 56 * elfReadLE so 56 2 - 56 + 8) 8 = 176 + (r.size + 15) / 8 * 8 := by
         rw [hPh]
         exact seg.1.1.1.1.1.2

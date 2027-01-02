@@ -330,6 +330,7 @@ private theorem readU64_serializeTxWithRodata_numAccs (c : Chain) (metas : List 
     unfold serializeTxWithRodata
     dsimp only
     rw [overlayRodata_empty]
+    rfl
   rw [hEq]
   exact hBase.numAccsEq
 

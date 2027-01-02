@@ -433,6 +433,7 @@ theorem serializeTxWithRodata_empty_eq (c : Chain) (metas : List TxAccMeta)
     funext fun a => by simp [overlayRodata]
   dsimp only [serializeTxWithRodata]
   rw [hMem]
+  rfl
 
 /-- Concrete 24-byte Account 0 buffer encoding `(op = 0, arg = 3, out = 0)` in little-endian. -/
 def op0Arg3Data : ByteArray :=

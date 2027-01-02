@@ -266,7 +266,7 @@ theorem do_writeDataU64_ok {acc : AccountView} {off v : UInt64} {u : Unit} {s s'
 
 theorem do_setReturnData_ok {bytesPtr len : UInt64} {u : Unit} {s s' : SvmState}
     (h : setReturnData bytesPtr len s = .ok u s') :
-    len ≤ MAX_RETURN_DATA ∧ (len = 0 ∨ bytesPtr ≠ 0) ∧
+    len ≤ MAX_RETURN_DATA ∧ (len.toNat ≤ s.roMapped ∨ bytesPtr ≠ 0) ∧
     s' = { s with
       returnData := s.readBytes bytesPtr len.toNat,
       returnDataProgramId := s.callerProgramId } :=

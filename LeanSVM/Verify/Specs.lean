@@ -822,32 +822,39 @@ theorem nextCursor_ok_iff (acc next : AccountView) (s s' : SvmState) :
 
 theorem setReturnData_ok_iff (bytesPtr len : UInt64) (u : Unit) (s s' : SvmState) :
     setReturnData bytesPtr len s = .ok u s' ↔
-      len ≤ MAX_RETURN_DATA ∧ (len = 0 ∨ bytesPtr ≠ 0) ∧
+      len ≤ MAX_RETURN_DATA ∧ (len.toNat ≤ s.roMapped ∨ bytesPtr ≠ 0) ∧
       s' = { s with
         returnData := s.readBytes bytesPtr len.toNat,
         returnDataProgramId := s.callerProgramId } := by
   unfold setReturnData sysSetReturnData
-  by_cases hBad : (len > MAX_RETURN_DATA || (len != 0 && bytesPtr == 0)) = true
+  by_cases hBad : (len > MAX_RETURN_DATA || (len.toNat > s.roMapped && bytesPtr == 0)) = true
   · simp only [hBad, ↓reduceIte]
-    simp only [Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, bne_iff_ne, beq_iff_eq] at hBad
+    simp only [Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hBad
     constructor
     · intro h; cases h
     · rintro ⟨hLe, hPtr, _⟩
       rcases hBad with hGt | ⟨hNe, hZ⟩
       · exact absurd hLe (UInt64.not_le.mpr hGt)
-      · rcases hPtr with rfl | hNz
-        · exact absurd rfl hNe
+      · rcases hPtr with fits | hNz
+        · exact absurd fits (Nat.not_le.mpr hNe)
         · exact absurd hZ hNz
   · cases u
     simp only [hBad, Bool.false_eq_true, ↓reduceIte, SvmStep.ok.injEq, true_and]
-    simp only [Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, bne_iff_ne, beq_iff_eq,
+    simp only [Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq,
       not_or, not_and] at hBad
     have hLe : len ≤ MAX_RETURN_DATA := UInt64.not_lt.mp hBad.1
-    have hPtr : len = 0 ∨ bytesPtr ≠ 0 := by
-      by_cases hz : len = 0
+    have hPtr : len.toNat ≤ s.roMapped ∨ bytesPtr ≠ 0 := by
+      by_cases hz : len.toNat ≤ s.roMapped
       · exact Or.inl hz
-      · exact Or.inr (hBad.2 hz)
+      · exact Or.inr (hBad.2 (Nat.lt_of_not_ge hz))
     exact ⟨fun h => ⟨hLe, hPtr, h.symm⟩, fun ⟨_, _, h⟩ => h.symm⟩
+
+theorem setReturnData_ok_iff_unmapped (p len : UInt64) (u : Unit) (s t : SvmState)
+    (h : s.roMapped = 0) :
+    setReturnData p len s = .ok u t ↔
+      len ≤ MAX_RETURN_DATA ∧ (len = 0 ∨ p ≠ 0) ∧
+      t = { s with returnData := s.readBytes p len.toNat, returnDataProgramId := s.callerProgramId } := by
+  rw [setReturnData_ok_iff, h, show len.toNat ≤ 0 ↔ len = 0 by rw [← UInt64.toNat_inj, UInt64.toNat_zero]; omega]
 
 theorem getReturnData_ok_iff (dataOutPtr len programIdOutPtr rc : UInt64) (s s' : SvmState) :
     getReturnData dataOutPtr len programIdOutPtr s = .ok rc s' ↔
@@ -1304,11 +1311,11 @@ theorem writeDataU64_spec (acc : AccountView) (off v : UInt64) (s0 : SvmState) :
 @[spec]
 theorem setReturnData_spec (bytesPtr len : UInt64) (s0 : SvmState) :
     ⦃fun s => ⌜s = s0⌝⦄ setReturnData bytesPtr len
-    ⦃post⟨fun _ s => ⌜len ≤ MAX_RETURN_DATA ∧ (len = 0 ∨ bytesPtr ≠ 0) ∧
+    ⦃post⟨fun _ s => ⌜len ≤ MAX_RETURN_DATA ∧ (len.toNat ≤ s0.roMapped ∨ bytesPtr ≠ 0) ∧
                       s = { s0 with
                         returnData := s0.readBytes bytesPtr len.toNat,
                         returnDataProgramId := s0.callerProgramId }⌝,
-          fun e s => ⌜(MAX_RETURN_DATA < len ∨ (len ≠ 0 ∧ bytesPtr = 0)) ∧
+          fun e s => ⌜(MAX_RETURN_DATA < len ∨ (s0.roMapped < len.toNat ∧ bytesPtr = 0)) ∧
                       e = Err.invalidInstructionData ∧ s = s0⌝⟩⦄ :=
   (triple_iff ..).mpr fun s hs => by
     subst hs
@@ -1316,9 +1323,9 @@ theorem setReturnData_spec (bytesPtr len : UInt64) (s0 : SvmState) :
     | ok u s' => exact (setReturnData_ok_iff bytesPtr len u s s').mp hm
     | err e s' =>
       unfold setReturnData sysSetReturnData at hm
-      by_cases hBad : (len > MAX_RETURN_DATA || (len != 0 && bytesPtr == 0)) = true
+      by_cases hBad : (len > MAX_RETURN_DATA || (len.toNat > s.roMapped && bytesPtr == 0)) = true
       · simp only [hBad, ↓reduceIte] at hm; cases hm
-        simp only [Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, bne_iff_ne, beq_iff_eq] at hBad
+        simp only [Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hBad
         exact ⟨hBad, rfl, rfl⟩
       · simp only [hBad, Bool.false_eq_true, ↓reduceIte] at hm; cases hm
 

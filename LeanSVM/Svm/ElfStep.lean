@@ -54,7 +54,7 @@ def elfInput (so : ByteArray) (s : SvmState) : Input :=
     initMem := overlayRodata (elfRodataBase so) (elfRodata so) s.mem
     initStackSp := sbpfInitStackSp
     rodataBase := elfRodataBase so
-    hostState := s.toMeta }
+    hostState := { s.toMeta with roMapped := roMappedAt (elfRodataBase so) (elfRodata so) } }
 
 /-- A check of the Solana runtime: no account grew by more than 10240 bytes. `EntryStep` does not ask it, because it
 follows from `EndAccepted` and what the calls return (`lengthsOk_of_returns`). -/

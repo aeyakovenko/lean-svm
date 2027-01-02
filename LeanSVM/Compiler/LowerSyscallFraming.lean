@@ -123,13 +123,14 @@ theorem readSlices_agree (R : UInt64 → Prop) (s t : SvmState) (p : UInt64) (n 
 
 theorem nullSlices_agree (R : UInt64 → Prop) (s t : SvmState) (p : UInt64) (n : Nat)
     (hm : MemAgreeOutside R s.mem t.mem) (hr : SlicesVisible R s p n) :
-    s.hasNullSlice p n = t.hasNullSlice p n := by
+    s.roMapped = t.roMapped → s.hasNullSlice p n = t.hasNullSlice p n := by
+  intro mapped
   induction n generalizing p with
   | zero => rfl
   | succ n ih =>
     have hp := readWord_agree R s t p hm hr.1
     have hl := readWord_agree R s t (p + 8) hm hr.2.1
-    simp only [SvmState.hasNullSlice, ← hp, ← hl]
+    simp only [SvmState.hasNullSlice, ← hp, ← hl, mapped]
     rw [ih (p + 16) hr.2.2.2]
 
 /-- Scalar argument validation is independent of memory. -/
@@ -533,7 +534,7 @@ theorem sha256_calls_agree (priv : Input → UInt64 → Prop) (x : Input)
     solanaSyscallSem.call "sol_sha256" (p, n, out, 0, 0) m₂ h =
       some (z.retCode, z.finalMem, z.finalHost) ∧ ObsEqOutside priv x y z :=
   ⟨sha256_exact _ _ _ _ _ hv hn, sha256_exact _ _ _ _ _ hv
-      ((nullSlices_agree (priv x) (SvmState.ofMemMeta m₁ h) (SvmState.ofMemMeta m₂ h) p n.toNat hm hr) ▸ hn),
+      ((nullSlices_agree (priv x) (SvmState.ofMemMeta m₁ h) (SvmState.ofMemMeta m₂ h) p n.toNat hm hr rfl) ▸ hn),
     sha256_observation priv x m₁ m₂ h p n out hm hr⟩
 
 /-- Selected canonical PDA/bump bytes agree, and both actual calls have equal observations. -/

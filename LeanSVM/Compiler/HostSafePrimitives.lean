@@ -62,10 +62,11 @@ theorem rodataMirror_pureSyscall {sym : String} {a : UInt64 × UInt64 × UInt64 
   · simp only [CompileProofs.solanaSyscallSem, sysLog] at hCall
     cases hCall
     exact hMir
-  · by_cases hBad : (a.2.1 > MAX_RETURN_DATA || (a.2.1 != 0 && a.1 == 0)) = true
-    · simp only [CompileProofs.solanaSyscallSem, sysSetReturnData, hBad] at hCall
+  · have bound : (SvmState.ofMemMeta mem env).roMapped = env.roMapped := rfl
+    by_cases hBad : (a.2.1 > MAX_RETURN_DATA || (a.2.1.toNat > env.roMapped && a.1 == 0)) = true
+    · simp only [CompileProofs.solanaSyscallSem, sysSetReturnData, bound, hBad] at hCall
       cases hCall
-    · simp only [CompileProofs.solanaSyscallSem, sysSetReturnData, hBad] at hCall
+    · simp only [CompileProofs.solanaSyscallSem, sysSetReturnData, bound, hBad] at hCall
       cases hCall
       exact hMir
 

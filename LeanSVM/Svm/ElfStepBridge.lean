@@ -24,10 +24,10 @@ open LeanSVM.Compiler.HostSafeCert LeanSVM.Compiler.CpiSafe
 
 /-- The model's start as the ELF has it: `.rodata` in memory. -/
 def elfStart (rodataBase : UInt64) (rodata : ByteArray) (s : SvmState) : SvmState :=
-  { s with mem := overlayRodata rodataBase rodata s.mem }
+  { s with mem := overlayRodata rodataBase rodata s.mem, roMapped := roMappedAt rodataBase rodata }
 
 private theorem elfStart_toMeta (rodataBase : UInt64) (rodata : ByteArray) (s : SvmState) :
-    (elfStart rodataBase rodata s).toMeta = s.toMeta := rfl
+    (elfStart rodataBase rodata s).toMeta = { s.toMeta with roMapped := roMappedAt rodataBase rodata } := rfl
 
 private theorem elfStart_stackSp (rodataBase : UInt64) (rodata : ByteArray) (s : SvmState) :
     (elfStart rodataBase rodata s).stackSp = s.stackSp := rfl
@@ -117,7 +117,7 @@ private def certInput (c : FullCursorReplayCertificate) (s : SvmState) : Input :
     initMem := overlayRodata (certRodataBase c) c.optReplay.optProg.rodata s.mem
     initStackSp := sbpfInitStackSp
     rodataBase := certRodataBase c
-    hostState := s.toMeta }
+    hostState := { s.toMeta with roMapped := roMappedAt (certRodataBase c) c.optReplay.optProg.rodata } }
 
 theorem certifiedElf_of_certificate (c : FullCursorReplayCertificate) (entry : Ptr → SolanaM Unit)
     (hAsm : c.checkAsmBridge = true) (hExt : checkExternNodes c.lowerReplay.ctx = true)
@@ -236,6 +236,7 @@ theorem certifiedElf_of_certificate (c : FullCursorReplayCertificate) (entry : P
     have same : elfInput c.elfBytes s = certInput c s := by
       unfold elfInput certInput
       rw [baseEq, overlayRodata_padded padded _ _ zero]
+      simp only [roMappedAt, loads.mapped]
     have mirrorElf : RodataMirror (certInput c s).initMem (certRodataBase c) (elfRodata c.elfBytes) := by
       have h : (certInput c s).initMem = overlayRodata (certRodataBase c) (elfRodata c.elfBytes) s.mem :=
         (overlayRodata_padded padded _ _ zero).symm
@@ -303,10 +304,11 @@ theorem certifiedElf_of_noRodata (c : FullCursorReplayCertificate) (entry : Ptr 
     rw [empty]
     rfl
   intro c₀ metas signers data progId cpi linked returns _
-  have same : ∀ s : SvmState, elfStart 0 ByteArray.empty s = s := fun s => by
+  have same : ∀ s : SvmState, s.roMapped = 0 → elfStart 0 ByteArray.empty s = s := fun s hz => by
     have mem : overlayRodata 0 ByteArray.empty s.mem = s.mem := funext fun addr => by simp [overlayRodata]
-    simp only [elfStart, mem]
-  rw [base, empty, same]
+    unfold elfStart
+    rw [mem, show roMappedAt 0 ByteArray.empty = s.roMapped from hz.symm]
+  rw [base, empty, same (instrStart c₀ metas signers data progId cpi linked returns) rfl]
   cases entry ACC_MEM_LO (instrStart c₀ metas signers data progId cpi linked returns) with
   | ok u post => exact ⟨fun _ _ => rfl, rfl⟩
   | err e post => trivial

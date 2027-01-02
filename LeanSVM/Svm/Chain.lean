@@ -59,7 +59,7 @@ def serializeTxWithRodata (rodataBase : UInt64) (rodataBytes : ByteArray)
     (ix : ByteArray) (progId : Pubkey) (cpi : VerifyCpiHandler)
     (initSp : UInt64) : SvmState :=
   let base := ExecutionContract.serializeTxWithCpiSp c metas signers ix progId cpi initSp
-  { base with mem := overlayRodata rodataBase rodataBytes base.mem }
+  { base with mem := overlayRodata rodataBase rodataBytes base.mem, roMapped := roMappedAt rodataBase rodataBytes }
 
 theorem overlayRodata_mirror (rodataBase : UInt64) (rodataBytes : ByteArray)
     (mem : UInt64 → UInt8)
@@ -75,6 +75,39 @@ theorem overlayRodata_mirror (rodataBase : UInt64) (rodataBytes : ByteArray)
   have hCond : rodataBase.toNat ≤ rodataBase.toNat + k ∧
       rodataBase.toNat + k < rodataBase.toNat + rodataBytes.size := by omega
   simp only [hCond, and_self, ↓reduceIte, Nat.add_sub_cancel_left]
+
+/-- The complete PF_R image in the initially zeroed low memory. The payload
+    mirror alone says nothing about the leading eight bytes or trailing padding. -/
+def SegmentMirror (mem : UInt64 → UInt8) (pool : ByteArray) : Prop :=
+  RodataMirror mem 8 pool ∧
+  ∀ a : UInt64, a.toNat < roMappedSize pool →
+    (a.toNat < 8 ∨ 8 + pool.size ≤ a.toNat) → mem a = 0
+
+theorem overlayRodata_segment (pool : ByteArray) (mem : UInt64 → UInt8)
+    (small : 8 + pool.size ≤ 2 ^ 64)
+    (zero : ∀ a : UInt64, a.toNat < roMappedSize pool → mem a = 0) :
+    SegmentMirror (overlayRodata 8 pool mem) pool := by
+  refine ⟨overlayRodata_mirror _ _ _ small, ?_⟩
+  intro a low outside
+  unfold overlayRodata
+  have base : (8 : UInt64).toNat = 8 := rfl
+  rw [ite_eq_right (by omega)]
+  exact zero a low
+
+/-- The transaction serializer supplies the zero prefix and padding, even when the
+    account bytes happen to contain other data. -/
+theorem serializeTx_segment (pool : ByteArray) (c : Chain) (metas : List TxAccMeta)
+    (signers : List Pubkey) (ix : ByteArray) (progId : Pubkey) (cpi : VerifyCpiHandler)
+    (sp : UInt64) (small : 8 + pool.size ≤ STACK_MEM_LO.toNat) :
+    SegmentMirror (serializeTxWithRodata 8 pool c metas signers ix progId cpi sp).mem pool := by
+  have space : STACK_MEM_LO.toNat + 16 ≤ ACC_MEM_LO.toNat := by decide
+  have maxAddr : ACC_MEM_LO.toNat ≤ 2^64 := by decide
+  refine overlayRodata_segment pool (serializeMem c metas signers ix progId) (by omega) ?_
+  intro a low
+  unfold serializeMem
+  unfold roMappedSize at low
+  exact ite_eq_left (by split at low <;> omega)
+
 
 theorem overlayRodata_above_accLo (rodataBase : UInt64) (rodataBytes : ByteArray)
     (mem : UInt64 → UInt8)

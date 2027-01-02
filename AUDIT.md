@@ -109,6 +109,26 @@ A theorem with premises that nothing satisfies says nothing. Look for the witnes
   restores them afterwards: Solana shows the called program the original bytes, the model the overwritten ones
   (`lean-svm#267`).
 
+### Reads at address zero ([#304](https://github.com/aeyakovenko/lean-svm/issues/304))
+
+For the strict v3 emitter, an empty pool has no read-only segment. Otherwise the file maps
+eight zero bytes, the pool and enough zeros to reach a multiple of eight bytes. The source
+and raw machine use the invocation’s mapped length for SHA-256, Keccak and BLAKE3 slice
+inputs starting at zero and for return data. An empty input needs no mapping. A nonempty
+one must fit, and the 1024-byte return-data limit still applies. A hash result at zero
+is refused. The error codes in the model abstract over loader and VM errors.
+
+An image-free harness or `instrStart` has no such segment. Use `serializeTxWithRodata` with
+the program’s own bytes. A linked callee needs its own `serializeCalleeWithRodata` wrapper.
+The generic linked handler cannot infer a pool from a function, and the callee composition
+obligation in `ChainCallee` remains. `StartIndependent` still requires agreement between
+image-free and image-aware execution. A successful image-aware test supplies no certificate.
+
+The model still uses total memory for other addresses. It does not generally enforce
+read-only writes or prove that arbitrary writes preserve the segment prefix and padding.
+It still refuses nonempty hash descriptor tables at zero and retains separate null checks
+for secp, PDA and CPI. These local library checks say nothing about a live cluster.
+
 ## Go on only as far as you need
 
 | Your question | Read |

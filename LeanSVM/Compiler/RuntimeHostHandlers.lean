@@ -54,24 +54,27 @@ theorem wb_out {F : Ptr → Prop} (s : SvmState) (p addr : UInt64) (bs : List UI
 private theorem hp_tr {e₁ e₂ e₃ : Host} (h1 : HostHandlersPreserved e₁ e₂) (h2 : HostHandlersPreserved e₂ e₃) :
     HostHandlersPreserved e₁ e₃ :=
   ⟨h1.1.trans h2.1, h1.2.1.trans h2.2.1, fun h => h2.2.2 (h1.2.2 h)⟩
-private theorem hp_rfl (e : Host) : HostHandlersPreserved e e := ⟨rfl, rfl, id⟩
-private theorem hp_wb {e : Host} {s : SvmState} {p : UInt64} {bs : List UInt8} (h : HostHandlersPreserved e s.toMeta) :
-    HostHandlersPreserved e (s.writeBytes p bs).toMeta := writeBytes_meta s p bs ▸ h
+private def InvocationPreserved (e e' : Host) : Prop :=
+  e.roMapped = e'.roMapped ∧ HostHandlersPreserved e e'
+
+private theorem invocation_rfl (e : Host) : InvocationPreserved e e := ⟨rfl, rfl, rfl, id⟩
+private theorem hp_wb {e : Host} {s : SvmState} {p : UInt64} {bs : List UInt8} (h : InvocationPreserved e s.toMeta) :
+    InvocationPreserved e (s.writeBytes p bs).toMeta := writeBytes_meta s p bs ▸ h
 private theorem hp_ite {α} {c : Bool} {t e : SvmStep α} {e₀ : Host}
-    (ht : ∀ v s', t = .ok v s' → HostHandlersPreserved e₀ s'.toMeta)
-    (he : ∀ v s', e = .ok v s' → HostHandlersPreserved e₀ s'.toMeta)
-    {v : α} {s' : SvmState} (h : (if c then t else e) = .ok v s') : HostHandlersPreserved e₀ s'.toMeta :=
+    (ht : ∀ v s', t = .ok v s' → InvocationPreserved e₀ s'.toMeta)
+    (he : ∀ v s', e = .ok v s' → InvocationPreserved e₀ s'.toMeta)
+    {v : α} {s' : SvmState} (h : (if c then t else e) = .ok v s') : InvocationPreserved e₀ s'.toMeta :=
   match c with | false => he v s' h | true => ht v s' h
 private theorem hp_err {α} {code : UInt64} {st : SvmState} {e₀ : Host} (v : α) (s' : SvmState)
-    (h : SvmStep.err code st = .ok v s') : HostHandlersPreserved e₀ s'.toMeta := nomatch h
-private theorem hp_ok {α} {v₀ v : α} {s s' : SvmState} {e₀ : Host} (hp : HostHandlersPreserved e₀ s.toMeta)
-    (h : SvmStep.ok v₀ s = .ok v s') : HostHandlersPreserved e₀ s'.toMeta := by
+    (h : SvmStep.err code st = .ok v s') : InvocationPreserved e₀ s'.toMeta := nomatch h
+private theorem hp_ok {α} {v₀ v : α} {s s' : SvmState} {e₀ : Host} (hp : InvocationPreserved e₀ s.toMeta)
+    (h : SvmStep.ok v₀ s = .ok v s') : InvocationPreserved e₀ s'.toMeta := by
   cases h
   exact hp
 private theorem memcpy_loop_hp (d s l : UInt64) (n : Nat) (st : SvmState) :
-    HostHandlersPreserved st.toMeta (sysMemcpy.loop d s l n st).toMeta := by
+    InvocationPreserved st.toMeta (sysMemcpy.loop d s l n st).toMeta := by
   induction n generalizing st with
-  | zero => exact hp_rfl _
+  | zero => exact invocation_rfl _
   | succ k ih =>
     unfold sysMemcpy.loop
     exact (show (st.writeU8 (d + (l.toNat - (k + 1)).toUInt64)
@@ -84,61 +87,61 @@ local macro "hpa" f:ident t:tactic : tactic =>
                $t
              · cases ‹_ = some _›))
 
-theorem solanaSyscallSem_hp (sym : String) (a : Args) (m m' : Memory) (e e' : Host) (rv : UInt64)
-    (h : solanaSyscallSem.call sym a m e = some (rv, m', e')) : HostHandlersPreserved e e' := by
+private theorem syscall_invocation (sym : String) (a : Args) (m m' : Memory) (e e' : Host) (rv : UInt64)
+    (h : solanaSyscallSem.call sym a m e = some (rv, m', e')) : InvocationPreserved e e' := by
   rcases a with ⟨a1, a2, a3, a4, a5⟩
   unfold solanaSyscallSem at h
   dsimp only at h
   split at h
   · unfold sysLog at h
     cases h
-    exact hp_rfl _
+    exact invocation_rfl _
   · unfold sysLog64 at h
     cases h
-    exact hp_rfl _
+    exact invocation_rfl _
   · unfold sysLogComputeUnits at h
     cases h
-    exact hp_rfl _
-  · hpa sysMemcpy (exact hp_ite hp_err (fun _ _ => hp_ite (fun _ _ h' => hp_ok (hp_rfl e) h')
+    exact invocation_rfl _
+  · hpa sysMemcpy (exact hp_ite hp_err (fun _ _ => hp_ite (fun _ _ h' => hp_ok (invocation_rfl e) h')
       (fun _ _ h' => hp_ok (memcpy_loop_hp _ _ _ _ _) h')) ‹_›)
-  · hpa sysMemset (exact hp_ite hp_err (fun _ _ h' => hp_ok (hp_rfl _) h') ‹_›)
-  · hpa sysMemcmp (exact hp_ite hp_err (fun _ _ h' => hp_ok (hp_rfl _) h') ‹_›)
-  · hpa sysSha256 (exact hp_ite hp_err (fun _ _ h' => hp_ok (hp_wb (hp_rfl _)) h') ‹_›)
-  · hpa sysKeccak256 (exact hp_ite hp_err (fun _ _ h' => hp_ok (hp_wb (hp_rfl _)) h') ‹_›)
-  · hpa sysBlake3 (exact hp_ite hp_err (fun _ _ h' => hp_ok (hp_wb (hp_rfl _)) h') ‹_›)
+  · hpa sysMemset (exact hp_ite hp_err (fun _ _ h' => hp_ok (invocation_rfl _) h') ‹_›)
+  · hpa sysMemcmp (exact hp_ite hp_err (fun _ _ h' => hp_ok (invocation_rfl _) h') ‹_›)
+  · hpa sysSha256 (exact hp_ite hp_err (fun _ _ h' => hp_ok (hp_wb (invocation_rfl _)) h') ‹_›)
+  · hpa sysKeccak256 (exact hp_ite hp_err (fun _ _ h' => hp_ok (hp_wb (invocation_rfl _)) h') ‹_›)
+  · hpa sysBlake3 (exact hp_ite hp_err (fun _ _ h' => hp_ok (hp_wb (invocation_rfl _)) h') ‹_›)
   · split at h
     · cases h
       unfold sysSecp256k1Recover at *
       refine hp_ite hp_err (fun _ _ h' => ?_) ‹_›
       dsimp only at h'
       split at h'
-      · exact hp_ok (hp_rfl _) h'
+      · exact hp_ok (invocation_rfl _) h'
       · split at h'
-        · exact hp_ite (fun _ _ h2 => hp_ok (hp_wb (hp_rfl _)) h2) (fun _ _ h2 => hp_ok (hp_rfl _) h2) h'
-        · exact hp_ite (fun _ _ h2 => hp_ok (hp_rfl _) h2) (fun _ _ h2 => hp_ok (hp_rfl _) h2) h'
+        · exact hp_ite (fun _ _ h2 => hp_ok (hp_wb (invocation_rfl _)) h2) (fun _ _ h2 => hp_ok (invocation_rfl _) h2) h'
+        · exact hp_ite (fun _ _ h2 => hp_ok (invocation_rfl _) h2) (fun _ _ h2 => hp_ok (invocation_rfl _) h2) h'
     · cases h
   · split at h
     · rename_i rc s' hs
       cases h
       unfold sysGetClock at hs
-      exact hp_ite (fun _ _ h' => hp_ok (hp_rfl _) h') (fun _ _ h0 => hp_ite hp_err (fun _ _ h' => by
+      exact hp_ite (fun _ _ h' => hp_ok (invocation_rfl _) h') (fun _ _ h0 => hp_ite hp_err (fun _ _ h' => by
         cases h'
-        exact hp_rfl e) h0) hs
+        exact invocation_rfl e) h0) hs
     · cases h
   · split at h
     · rename_i rc s' hs
       cases h
       unfold sysGetRent at hs
-      exact hp_ite (fun _ _ h' => hp_ok (hp_rfl _) h')
-        (fun _ _ h0 => hp_ite hp_err (fun _ _ h' => hp_ok (hp_wb (hp_rfl _)) h') h0) hs
+      exact hp_ite (fun _ _ h' => hp_ok (invocation_rfl _) h')
+        (fun _ _ h0 => hp_ite hp_err (fun _ _ h' => hp_ok (hp_wb (invocation_rfl _)) h') h0) hs
     · cases h
-  · hpa sysSetReturnData (exact hp_ite hp_err (fun _ _ h' => hp_ok (hp_rfl _) h') ‹_›)
+  · hpa sysSetReturnData (exact hp_ite hp_err (fun _ _ h' => hp_ok (invocation_rfl _) h') ‹_›)
   · split at h
     · rename_i rc s' hs
       cases h
       unfold sysGetReturnData at hs
-      exact hp_ite (fun _ _ h' => hp_ok (hp_rfl _) h')
-        (fun _ _ h0 => hp_ite hp_err (fun _ _ h' => hp_ok (hp_wb (hp_wb (hp_rfl _))) h') h0) hs
+      exact hp_ite (fun _ _ h' => hp_ok (invocation_rfl _) h')
+        (fun _ _ h0 => hp_ite hp_err (fun _ _ h' => hp_ok (hp_wb (hp_wb (invocation_rfl _))) h') h0) hs
     · cases h
   · split at h
     · cases h
@@ -147,8 +150,8 @@ theorem solanaSyscallSem_hp (sym : String) (a : Args) (m m' : Memory) (e e' : Ho
       generalize decodeSignerSeedGroup (SvmState.ofMemMeta m e).mem a1 a2.toNat = sd at h'
       cases sd with | none => cases h' | some _ =>
         dsimp only at h'
-        exact hp_ite (fun _ _ h2 => hp_ite hp_err (fun _ _ h3 => hp_ok (hp_wb (hp_rfl _)) h3) h2)
-          (fun _ _ h3 => hp_ok (hp_rfl _) h3) h'
+        exact hp_ite (fun _ _ h2 => hp_ite hp_err (fun _ _ h3 => hp_ok (hp_wb (invocation_rfl _)) h3) h2)
+          (fun _ _ h3 => hp_ok (invocation_rfl _) h3) h'
     · cases h
   · split at h
     · cases h
@@ -156,16 +159,16 @@ theorem solanaSyscallSem_hp (sym : String) (a : Args) (m m' : Memory) (e e' : Ho
       refine hp_ite hp_err (fun _ _ h' => ?_) ‹_›
       generalize decodeSignerSeedGroup (SvmState.ofMemMeta m e).mem a1 a2.toNat = sd at h'
       cases sd with | none => cases h' | some seedBytes =>
-        refine hp_ite (fun _ _ h'' => hp_ok (hp_rfl _) h'') (fun _ _ h'' => ?_) h'
+        refine hp_ite (fun _ _ h'' => hp_ok (invocation_rfl _) h'') (fun _ _ h'' => ?_) h'
         unfold tryFindPdaDecoded at h''
         dsimp only at h''
         generalize tryFindPda seedBytes ((SvmState.ofMemMeta m e).readBytes a3 32) = res at h''
-        cases res with | none => exact hp_ok (hp_rfl _) h'' | some pda =>
+        cases res with | none => exact hp_ok (invocation_rfl _) h'' | some pda =>
           cases pda with | mk _ _ =>
             unfold applyPdaResult at h''
             dsimp only at h''
             exact hp_ite hp_err (fun _ _ h3 => hp_ok (by rw [writeBytes_meta]
-                                                         exact hp_rfl e) h3) h''
+                                                         exact invocation_rfl e) h3) h''
     · cases h
   · split at h
     · rename_i rc s' hs
@@ -187,10 +190,21 @@ theorem solanaSyscallSem_hp (sym : String) (a : Args) (m m' : Memory) (e e' : Ho
                 · split at hs
                   · cases hs
                   · cases hs
-                    exact ⟨rfl, rfl, fun hb => by simp only [SvmState.toMeta, SvmState.ofMemMeta] at hb ⊢
-                                                  simp [hb]⟩
+                    exact ⟨rfl, rfl, rfl, fun hb => by simp only [SvmState.toMeta, SvmState.ofMemMeta] at hb ⊢
+                                                       simp [hb]⟩
     · cases h
   · cases h
+
+private theorem hp_rfl (e : Host) : HostHandlersPreserved e e := (invocation_rfl e).2
+
+theorem solanaSyscallSem_hp (sym : String) (a : Args) (m m' : Memory) (e e' : Host) (rv : UInt64)
+    (h : solanaSyscallSem.call sym a m e = some (rv, m', e')) : HostHandlersPreserved e e' :=
+  (syscall_invocation sym a m m' e e' rv h).2
+
+/-- Returning from a syscall, including CPI, retains the caller's mapping. -/
+theorem solanaSyscallSem_roMapped (sym : String) (a : Args) (m m' : Memory) (e e' : Host) (rv : UInt64)
+    (h : solanaSyscallSem.call sym a m e = some (rv, m', e')) : e.roMapped = e'.roMapped :=
+  (syscall_invocation sym a m m' e e' rv h).1
 
 /-- The host state of a finished run, whichever way it returned. -/
 private def outcomeHost? {σ : Type} : IRProgOutcome σ → Option σ

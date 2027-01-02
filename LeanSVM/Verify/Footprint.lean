@@ -836,22 +836,23 @@ structure StateAgreeOn (R : UInt64 → Prop) (s1 s2 : SvmState) : Prop where
   caller_eq     : s1.callerProgramId = s2.callerProgramId
   txAlloc_eq    : s1.txDataAllocated = s2.txDataAllocated
   cpi_eq        : s1.cpiHandler = s2.cpiHandler
+  mapped_eq     : s1.roMapped = s2.roMapped
   secp256k1_eq  : s1.secp256k1RecoverHandler = s2.secp256k1RecoverHandler
 
 theorem StateAgreeOn.refl (R : UInt64 → Prop) (s : SvmState) : StateAgreeOn R s s :=
-  ⟨fun _ _ => rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  ⟨fun _ _ => rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem StateAgreeOn.symm {R : UInt64 → Prop} {s1 s2 : SvmState}
     (h : StateAgreeOn R s1 s2) : StateAgreeOn R s2 s1 :=
   ⟨fun x hx => (h.mem_eq x hx).symm, h.stackSp_eq.symm, h.slot_eq.symm, h.epochStart_eq.symm,
    h.epoch_eq.symm, h.leaderEp_eq.symm, h.unixTs_eq.symm, h.rent_eq.symm, h.caller_eq.symm,
-   h.txAlloc_eq.symm, h.cpi_eq.symm, h.secp256k1_eq.symm⟩
+   h.txAlloc_eq.symm, h.cpi_eq.symm, h.mapped_eq.symm, h.secp256k1_eq.symm⟩
 
 theorem StateAgreeOn.mono {R1 R2 : UInt64 → Prop} {s1 s2 : SvmState}
     (hSub : ∀ x, R1 x → R2 x) (h : StateAgreeOn R2 s1 s2) : StateAgreeOn R1 s1 s2 :=
   ⟨fun x hx => h.mem_eq x (hSub x hx), h.stackSp_eq, h.slot_eq, h.epochStart_eq,
    h.epoch_eq, h.leaderEp_eq, h.unixTs_eq, h.rent_eq, h.caller_eq, h.txAlloc_eq, h.cpi_eq,
-   h.secp256k1_eq⟩
+   h.mapped_eq, h.secp256k1_eq⟩
 
 theorem StateAgreeOn.writeU8 {R : UInt64 → Prop} {s1 s2 : SvmState}
     (h : StateAgreeOn R s1 s2) (p : UInt64) (v : UInt8) :
@@ -862,7 +863,7 @@ theorem StateAgreeOn.writeU8 {R : UInt64 → Prop} {s1 s2 : SvmState}
       · simp [hxp]
       · simp [hxp, h.mem_eq x hx],
    h.stackSp_eq, h.slot_eq, h.epochStart_eq, h.epoch_eq, h.leaderEp_eq,
-   h.unixTs_eq, h.rent_eq, h.caller_eq, h.txAlloc_eq, h.cpi_eq, h.secp256k1_eq⟩
+   h.unixTs_eq, h.rent_eq, h.caller_eq, h.txAlloc_eq, h.cpi_eq, h.mapped_eq, h.secp256k1_eq⟩
 
 theorem StateAgreeOn.writeU16 {R : UInt64 → Prop} {s1 s2 : SvmState}
     (h : StateAgreeOn R s1 s2) (p : UInt64) (v : UInt16) :
@@ -932,7 +933,7 @@ theorem weaken {α : Type} {R1 R2 : UInt64 → Prop} {m : SolanaM α}
   · rcases h1 with ⟨ha, hag', hpt⟩
     refine ⟨ha, ⟨fun x hx2 => hpt x (hag.mem_eq x hx2), hag'.stackSp_eq, hag'.slot_eq,
       hag'.epochStart_eq, hag'.epoch_eq, hag'.leaderEp_eq, hag'.unixTs_eq, hag'.rent_eq,
-      hag'.caller_eq, hag'.txAlloc_eq, hag'.cpi_eq, hag'.secp256k1_eq⟩, hpt⟩
+      hag'.caller_eq, hag'.txAlloc_eq, hag'.cpi_eq, hag'.mapped_eq, hag'.secp256k1_eq⟩, hpt⟩
   · exact h1
 
 theorem pure {α : Type} (R : UInt64 → Prop) (a : α) :
@@ -1128,7 +1129,7 @@ theorem stackAlloc (size : UInt64) : ReadsWithin (fun _ => False) (LeanSVM.stack
   refine ⟨congrArg (· - ((size + 7) &&& 0xFFFFFFFFFFFFFFF8)) hag.stackSp_eq,
     ⟨hag.mem_eq, congrArg (· - ((size + 7) &&& 0xFFFFFFFFFFFFFFF8)) hag.stackSp_eq,
      hag.slot_eq, hag.epochStart_eq, hag.epoch_eq, hag.leaderEp_eq,
-     hag.unixTs_eq, hag.rent_eq, hag.caller_eq, hag.txAlloc_eq, hag.cpi_eq, hag.secp256k1_eq⟩,
+     hag.unixTs_eq, hag.rent_eq, hag.caller_eq, hag.txAlloc_eq, hag.cpi_eq, hag.mapped_eq, hag.secp256k1_eq⟩,
     fun _ hx => hx⟩
 
 theorem pubkeyEq (p1 p2 : Ptr) (h1 : p1.toNat + 32 ≤ 2 ^ 64) (h2 : p2.toNat + 32 ≤ 2 ^ 64) :
@@ -1253,7 +1254,7 @@ theorem keccak256_single_slice_noninterference {R : UInt64 → Prop} (valsPtr re
       hag.mem_eq x (hDescIn x (by unfold inSpan at hx ⊢; omega))
   have hOne : (1 : UInt64).toNat = 1 := rfl
   refine keccak256_of_readSliceVec_eq valsPtr 1 resultPtr hag ?_
-    (by simp only [hOne, SvmState.hasNullSlice, ← hPtrEq, ← hLenEq])
+    (by simp only [hOne, SvmState.hasNullSlice, ← hPtrEq, ← hLenEq, hag.mapped_eq])
   simp only [hOne, SvmState.readSliceVec, List.append_nil, ← hPtrEq, ← hLenEq]
   exact readBytes_eq_of_mem_agree s1 s2 (s1.readU64 valsPtr) (s1.readU64 (valsPtr + 8)).toNat
     hDataNW (fun x hx => hag.mem_eq x (hDataIn x hx))
@@ -1325,7 +1326,7 @@ theorem blake3_single_slice_noninterference {R : UInt64 → Prop} (valsPtr resul
       hag.mem_eq x (hDescIn x (by unfold inSpan at hx ⊢; omega))
   have hOne : (1 : UInt64).toNat = 1 := rfl
   refine blake3_of_readSliceVec_eq valsPtr 1 resultPtr hag ?_
-    (by simp only [hOne, SvmState.hasNullSlice, ← hPtrEq, ← hLenEq])
+    (by simp only [hOne, SvmState.hasNullSlice, ← hPtrEq, ← hLenEq, hag.mapped_eq])
   simp only [hOne, SvmState.readSliceVec, List.append_nil, ← hPtrEq, ← hLenEq]
   exact readBytes_eq_of_mem_agree s1 s2 (s1.readU64 valsPtr) (s1.readU64 (valsPtr + 8)).toNat
     hDataNW (fun x hx => hag.mem_eq x (hDataIn x hx))

@@ -71,7 +71,26 @@ theorem CalleeInputContract.with_privateRegion {x : Input} {s : SvmState}
 /-- A marshaled callee state at the model's stack start with `.rodata` overlaid. -/
 def serializeCalleeWithRodata (rodataBase : UInt64) (rodataBytes : ByteArray)
     (cs : SvmState) : SvmState :=
-  { cs with mem := overlayRodata rodataBase rodataBytes cs.mem, stackSp := STACK_MEM_HI }
+  { cs with mem := overlayRodata rodataBase rodataBytes cs.mem, stackSp := STACK_MEM_HI,
+            roMapped := roMappedAt rodataBase rodataBytes }
+
+/-- The marshaler zeroes low memory before the callee's own pool is installed. -/
+theorem serializeCallee_segment (pool : ByteArray) (id : Pubkey) (mem : UInt64 → UInt8)
+    (inv : CpiInvocation) (inner : VerifyCpiHandler) (linked : List (List UInt8)) (cs : SvmState)
+    (marshal : marshalCpiCalleeStateWith id mem inv inner linked = some cs)
+    (small : 8 + pool.size ≤ STACK_MEM_LO.toNat) :
+    SegmentMirror (serializeCalleeWithRodata 8 pool cs).mem pool := by
+  have space : STACK_MEM_LO.toNat + 16 ≤ ACC_MEM_LO.toNat := by decide
+  have maxAddr : ACC_MEM_LO.toNat ≤ 2^64 := by decide
+  unfold marshalCpiCalleeStateWith at marshal
+  split at marshal
+  · cases marshal
+    refine overlayRodata_segment pool (marshalCpiCalleeMem id mem inv) (by omega) ?_
+    intro a low
+    unfold marshalCpiCalleeMem
+    unfold roMappedSize at low
+    exact ite_eq_left (by split at low <;> omega)
+  · contradiction
 
 /-- Admissible CPI-callee execution context: `s` is the marshaled account list of the CPI
     `(callerMem, inv)` targeting `calleeId`, and `cpiTcb` constrains the callee's own handler. -/

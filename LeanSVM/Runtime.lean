@@ -1726,6 +1726,16 @@ structure SvmState where
   /-- The accounts of the running instruction, recorded when the input is serialized. Empty in states that
       model no instruction: then a call is checked against its own account infos. -/
   callerSlots : List CpiCallerSlot := []
+  /-- Readable prefix at virtual address zero of this invocation's v3 image. -/
+  roMapped : Nat := 0
+
+/-- Size of the optional PF_R segment, including eight leading zeros and final padding. -/
+def roMappedSize (pool : ByteArray) : Nat :=
+  if pool.size = 0 then 0 else (pool.size + 15) / 8 * 8
+
+/-- Only the strict v3 emitter places its pool at offset eight in region zero. -/
+def roMappedAt (base : UInt64) (pool : ByteArray) : Nat :=
+  if base = 8 then roMappedSize pool else 0
 
 namespace SvmState
 
@@ -2361,13 +2371,27 @@ def SvmState.writeBytes (s : SvmState) (addr : UInt64) : List UInt8 → SvmState
   | [] => s
   | b :: bs => (s.writeU8 addr b).writeBytes (addr + 1) bs
 
-/-- Some of the `n` slice descriptors at `valsPtr` is a null pointer with a non-zero length. Agave
-    translates every slice (`SyscallHash`, `translate_vm_slice`), so such a call aborts. Other unmapped
-    pointers are not seen: the model has no memory map. -/
+/-- A slice starting at zero extends beyond this program's read-only segment (#304).
+    Other addresses retain the total-memory model. -/
 def SvmState.hasNullSlice (s : SvmState) : UInt64 → Nat → Bool
   | _, 0 => false
   | valsPtr, k + 1 =>
-    (s.readU64 (valsPtr + 8) != 0 && s.readU64 valsPtr == 0) || s.hasNullSlice (valsPtr + 16) k
+    ((s.readU64 (valsPtr + 8)).toNat > s.roMapped && s.readU64 valsPtr == 0) || s.hasNullSlice (valsPtr + 16) k
+
+/-- A single slice at zero is refused exactly when its length exceeds the segment. -/
+theorem SvmState.hasNullSlice_zero (s : SvmState) (p : UInt64) (hz : s.readU64 p = 0) :
+    s.hasNullSlice p 1 = decide ((s.readU64 (p + 8)).toNat > s.roMapped) := by
+  simp [SvmState.hasNullSlice, hz]
+
+/-- Compatibility with the previous descriptor check for an invocation without a segment. -/
+theorem SvmState.hasNullSlice_unmapped (s : SvmState) (h : s.roMapped = 0) (p : UInt64) (n : Nat) :
+    s.hasNullSlice p (n+1) =
+      ((s.readU64 (p+8) != 0 && s.readU64 p == 0) || s.hasNullSlice (p+16) n) := by
+  have eq : decide ((s.readU64 (p+8)).toNat > 0) = (s.readU64 (p+8) != 0) := by
+    apply Bool.eq_iff_iff.mpr
+    simp only [decide_eq_true_eq, bne_iff_ne, ne_eq, ← UInt64.toNat_inj, UInt64.toNat_zero]
+    omega
+  simp only [SvmState.hasNullSlice, h, eq]
 
 /-- Read and concatenate `n` Solana `SolBytes` slice descriptors `(ptr: u64, len: u64)` at `valsPtr`. -/
 def SvmState.readSliceVec (s : SvmState) (valsPtr : UInt64) : Nat → List UInt8
@@ -2468,7 +2492,7 @@ theorem SvmState.readBytes_writeBytes_same (s : SvmState) (addr : UInt64) (bs : 
     Aborts with `.err Err.invalidArgument s` (matching Agave `SyscallHash::rust` /
     `translate_slice::<VmSlice<u8>>`) on null `resultPtr`, null or misaligned
     (`valsPtr.toNat % 8 != 0`) `valsPtr` with `valsLen > 0`, `valsLen > 20000`
-    (Agave `HASH_BYTES_MAX_SLICES`), or a null slice with a non-zero length. -/
+    (Agave `HASH_BYTES_MAX_SLICES`), or a slice starting at zero beyond the mapped length. -/
 @[noinline] def sysSha256 (valsPtr valsLen resultPtr : UInt64) (s : SvmState) : SvmStep UInt64 :=
   if resultPtr == 0 || (valsLen != 0 && (valsPtr == 0 || valsPtr.toNat % 8 != 0)) || valsLen > 20000 ||
       s.hasNullSlice valsPtr valsLen.toNat then
@@ -2574,7 +2598,7 @@ theorem sysSha256_multislice_and_distinct_same_ptr :
     Aborts with `.err Err.invalidArgument s` (matching Agave `SyscallHash::rust` /
     `translate_slice::<VmSlice<u8>>`) on null `resultPtr`, null or misaligned
     (`valsPtr.toNat % 8 != 0`) `valsPtr` with `valsLen > 0`, `valsLen > 20000`
-    (Agave `HASH_BYTES_MAX_SLICES`), or a null slice with a non-zero length. -/
+    (Agave `HASH_BYTES_MAX_SLICES`), or a slice starting at zero beyond the mapped length. -/
 @[noinline] def sysKeccak256 (valsPtr valsLen resultPtr : UInt64) (s : SvmState) : SvmStep UInt64 :=
   if resultPtr == 0 || (valsLen != 0 && (valsPtr == 0 || valsPtr.toNat % 8 != 0)) || valsLen > 20000 ||
       s.hasNullSlice valsPtr valsLen.toNat then
@@ -2678,7 +2702,7 @@ theorem sysKeccak256_multislice_and_distinct_same_ptr :
     Aborts with `.err Err.invalidArgument s` (matching Agave `SyscallHash::<Blake3Hasher>` /
     `translate_slice::<VmSlice<u8>>`) on null `resultPtr`, null or misaligned
     (`valsPtr.toNat % 8 != 0`) `valsPtr` with `valsLen > 0`, `valsLen > 20000`
-    (Agave `HASH_BYTES_MAX_SLICES`), or a null slice with a non-zero length. -/
+    (Agave `HASH_BYTES_MAX_SLICES`), or a slice starting at zero beyond the mapped length. -/
 @[noinline] def sysBlake3 (valsPtr valsLen resultPtr : UInt64) (s : SvmState) : SvmStep UInt64 :=
   if resultPtr == 0 || (valsLen != 0 && (valsPtr == 0 || valsPtr.toNat % 8 != 0)) || valsLen > 20000 ||
       s.hasNullSlice valsPtr valsLen.toNat then
@@ -3177,10 +3201,10 @@ theorem sysGetRent_spec (outPtr : Ptr) (s : SvmState) :
 
 /-- Set program return data (`bytesPtr[0..len)`) via `sol_set_return_data`.
     Matches Agave `sol_set_return_data`: traps/errors when `len > 1024` (`MAX_RETURN_DATA`) or
-    when `len ≠ 0 && bytesPtr == 0`; otherwise copies `len` bytes from `s.mem` into `s.returnData`
+    when a read from zero exceeds the mapped length; otherwise copies `len` bytes from `s.mem` into `s.returnData`
     (recording `returnDataProgramId := s.callerProgramId`) without modifying `s.mem`. -/
 @[noinline] def sysSetReturnData (bytesPtr len : UInt64) (s : SvmState) : SvmStep Unit :=
-  if len > MAX_RETURN_DATA || (len != 0 && bytesPtr == 0) then
+  if len > MAX_RETURN_DATA || (len.toNat > s.roMapped && bytesPtr == 0) then
     .err Err.invalidInstructionData s
   else
     .ok () { s with
@@ -3209,11 +3233,35 @@ theorem sysSetReturnData_spec (bytesPtr len : UInt64) (s : SvmState) :
   · intro hLe hPtr
     unfold sysSetReturnData
     have hF1 : decide (len > MAX_RETURN_DATA) = false := decide_eq_false (UInt64.not_lt.mpr hLe)
-    have hF2 : (len != 0 && bytesPtr == 0) = false := by
+    have hF2 : (len.toNat > s.roMapped && bytesPtr == 0) = false := by
       rcases hPtr with rfl | hNe
-      · rfl
+      · simp
       · simp [beq_false_of_ne hNe]
     simp [hF1, hF2]
+
+/-- Without a load segment the previous return-data check is exact. -/
+theorem sysSetReturnData_unmapped (p len : UInt64) (s : SvmState) (h : s.roMapped = 0) :
+    sysSetReturnData p len s =
+      if len > MAX_RETURN_DATA || (len != 0 && p == 0) then .err Err.invalidInstructionData s
+      else .ok () { s with returnData := s.readBytes p len.toNat, returnDataProgramId := s.callerProgramId } := by
+  have eq : decide (len.toNat > 0) = (len != 0) := by
+    apply Bool.eq_iff_iff.mpr
+    simp only [decide_eq_true_eq, bne_iff_ne, ne_eq, ← UInt64.toNat_inj, UInt64.toNat_zero]
+    omega
+  simp only [sysSetReturnData, h, eq]
+
+/-- Exact result at address zero, including zero-length reads without a mapping. -/
+theorem sysSetReturnData_zero (len : UInt64) (s : SvmState) :
+    sysSetReturnData 0 len s = if len ≤ MAX_RETURN_DATA ∧ len.toNat ≤ s.roMapped then
+      .ok () { s with returnData := s.readBytes 0 len.toNat, returnDataProgramId := s.callerProgramId }
+    else .err Err.invalidInstructionData s := by
+  unfold sysSetReturnData
+  simp only [beq_self_eq_true, Bool.and_true, Bool.or_eq_true, decide_eq_true_eq]
+  split
+  · rename_i bad
+    exact (ite_eq_right (fun h => bad.elim (UInt64.not_lt.mpr h.1) (Nat.not_lt.mpr h.2))).symm
+  · rename_i good
+    exact (ite_eq_left ⟨UInt64.not_lt.mp (not_or.mp good).1, Nat.not_lt.mp (not_or.mp good).2⟩).symm
 
 theorem SvmState.readBytes_eq_of_mem_eq (s1 s2 : SvmState) (addr : UInt64) (n : Nat)
     (hnoWrap : addr.toNat + n ≤ 2 ^ 64)

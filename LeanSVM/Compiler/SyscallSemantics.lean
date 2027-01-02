@@ -42,6 +42,7 @@ structure SvmMeta where
     fun _ recoveryId _ => if recoveryId > 3 then .error 2 else .error 3
   callerSlotPrivileges : UInt64 → Option (Bool × Bool) := fun _ => none
   callerSlots : List CpiCallerSlot := []
+  roMapped : Nat := 0
 
 def _root_.LeanSVM.SvmState.toMeta (s : SvmState) : SvmMeta where
   logs                := s.logs
@@ -66,6 +67,7 @@ def _root_.LeanSVM.SvmState.toMeta (s : SvmState) : SvmMeta where
   secp256k1RecoverHandler := s.secp256k1RecoverHandler
   callerSlotPrivileges := s.callerSlotPrivileges
   callerSlots := s.callerSlots
+  roMapped := s.roMapped
 
 def _root_.LeanSVM.SvmState.ofMemMeta (mem : UInt64 → UInt8) (md : SvmMeta) : SvmState where
   mem                 := mem
@@ -91,6 +93,7 @@ def _root_.LeanSVM.SvmState.ofMemMeta (mem : UInt64 → UInt8) (md : SvmMeta) : 
   secp256k1RecoverHandler := md.secp256k1RecoverHandler
   callerSlotPrivileges := md.callerSlotPrivileges
   callerSlots := md.callerSlots
+  roMapped := md.roMapped
 
 theorem _root_.LeanSVM.SvmState.ofMemMeta_toMeta (s : SvmState) :
     SvmState.ofMemMeta s.mem s.toMeta = s := by

@@ -237,23 +237,48 @@ theorem pda_spillFrame (S F : Ptr → Prop) (a : Args) (md : SvmMeta) (irMem mac
             exact ⟨_, h2, hObs.2.2, fun addr hF => (pda_buffer_frame (SvmState.ofMemMeta machMem md) a4 a5 digest bump
               ((tryFindPda_some_spec seeds _ hf).2.2.1 ▸ Sha256.hash_length _) hWrap hNoOv).2.2.2 addr
               (fun hb => hb.elim (fun h => hSep addr h hF) (fun heq => hBump (heq ▸ hF)))⟩
+/-- Bytes in the low read-only segment cannot be private stack slots. -/
+theorem nullRead_visible (priv : UInt64 → Prop) (n mapped : Nat)
+    (hp : ∀ a, priv a → STACK_MEM_LO.toNat ≤ a.toNat)
+    (hm : mapped ≤ STACK_MEM_LO.toNat) (hn : n ≤ mapped) : BytesVisible priv 0 n := by
+  suffices ∀ (p : UInt64) (k : Nat), p.toNat + k ≤ mapped → BytesVisible priv p k from
+    this 0 n (by simpa using hn)
+  intro p k
+  induction k generalizing p with
+  | zero => intro; trivial
+  | succ k ih =>
+    intro bound
+    constructor
+    · intro h
+      have := hp p h
+      omega
+    · apply ih
+      rw [UInt64.toNat_add]
+      have one : (1 : UInt64).toNat = 1 := rfl
+      have := Nat.mod_le (p.toNat + (1 : UInt64).toNat) (2^64)
+      omega
+
 theorem returnData_spillFrame (S F : Ptr → Prop) (a : Args) (md : SvmMeta) (irMem machMem : Memory)
     (rv : UInt64) (mem' : Memory) (env' : Host) (hAgree : MemAgreeOutside S irMem machMem) :
-    ((a.2.1 ≤ MAX_RETURN_DATA → (a.2.1 = 0 ∨ a.1 ≠ 0) → BytesVisible S a.1 a.2.1.toNat) →
+    ((a.2.1 ≤ MAX_RETURN_DATA → (a.2.1.toNat ≤ md.roMapped ∨ a.1 ≠ 0) → BytesVisible S a.1 a.2.1.toNat) →
       SpillFrame S F (fun m => solanaSyscallSem.call "sol_set_return_data" a m md) irMem machMem rv mem' env') ∧
     ((0 < min a.2.1.toNat md.returnData.length → a.1.toNat + min a.2.1.toNat md.returnData.length ≤ 2 ^ 64 ∧
         BufferSeparated a.1 (min a.2.1.toNat md.returnData.length) F ∧ a.2.2.1.toNat + 32 ≤ 2 ^ 64 ∧
         BufferSeparated a.2.2.1 32 F) →
       SpillFrame S F (fun m => solanaSyscallSem.call "sol_get_return_data" a m md) irMem machMem rv mem' env') := by
   refine ⟨fun hSetIn => sfOf fun hCall => ?_, fun hGetOut => sfOf fun hCall => ?_⟩
-  · simp only [solanaSyscallSem, sysSetReturnData] at hCall ⊢
+  · have bound : ∀ mem, (SvmState.ofMemMeta mem md).roMapped = md.roMapped := fun _ => rfl
+    simp only [solanaSyscallSem, sysSetReturnData, bound] at hCall ⊢
     obtain ⟨hC, hCall'⟩ := step_ite_u hCall
     simp only [hC, Bool.false_eq_true, ↓reduceIte]
     cases hCall'
     have hLe : a.2.1 ≤ MAX_RETURN_DATA := UInt64.not_lt.mp (of_decide_eq_false (Bool.or_eq_false_iff.mp hC).1)
-    have hPtr : a.2.1 = 0 ∨ a.1 ≠ 0 := if h0 : a.2.1 = 0 then Or.inl h0 else Or.inr fun h1 => by
-      have h2 := (Bool.or_eq_false_iff.mp hC).2
-      simp [bne_iff_ne.mpr h0, h1] at h2
+    have hPtr : a.2.1.toNat ≤ md.roMapped ∨ a.1 ≠ 0 := by
+      by_cases hz : a.1 = 0
+      · have h2 := (Bool.or_eq_false_iff.mp hC).2
+        simp [hz] at h2
+        exact Or.inl h2
+      · exact Or.inr hz
     have hRd := readBytes_agree S (SvmState.ofMemMeta irMem md) (SvmState.ofMemMeta machMem md)
       a.1 a.2.1.toNat hAgree (hSetIn hLe hPtr)
     exact ⟨machMem, by rw [hRd]
@@ -492,7 +517,7 @@ private theorem hash32_spillFrame (S F : Ptr → Prop) (h : List UInt8 → List 
   obtain ⟨hVis, hWrap, hSep⟩ := hSafe hValid
   cases hOk
   have hNullM := (nullSlices_agree S (SvmState.ofMemMeta irMem md) (SvmState.ofMemMeta machMem md)
-    a.1 a.2.1.toNat hAgree hVis).symm.trans hNull
+    a.1 a.2.1.toNat hAgree hVis rfl).symm.trans hNull
   have hRd := readSlices_agree S (SvmState.ofMemMeta irMem md) (SvmState.ofMemMeta machMem md)
     a.1 a.2.1.toNat hAgree hVis
   simp only [hValid, hNullM, Bool.or_false, Bool.false_eq_true, ↓reduceIte, writeBytes_meta,
@@ -843,7 +868,7 @@ def SyscallArgsSafe (vis prot priv : Ptr → Prop) (sym : String) (a : Args) (en
       a.1.toNat + 40 ≤ 2 ^ 64 ∧ BufferSeparated a.1 40 prot
   | "sol_get_rent_sysvar" => a.1 ≠ 0 → a.1.toNat < ACC_MEM_LO.toNat → a.1.toNat % 8 = 0 →
       a.1.toNat + 24 ≤ 2 ^ 64 ∧ BufferSeparated a.1 24 prot
-  | "sol_set_return_data" => a.2.1 ≤ MAX_RETURN_DATA → (a.2.1 = 0 ∨ a.1 ≠ 0) →
+  | "sol_set_return_data" => a.2.1 ≤ MAX_RETURN_DATA → (a.2.1.toNat ≤ env.roMapped ∨ a.1 ≠ 0) →
       BytesVisible vis a.1 a.2.1.toNat
   | "sol_get_return_data" => 0 < min a.2.1.toNat env.returnData.length →
       a.1.toNat + min a.2.1.toNat env.returnData.length ≤ 2 ^ 64 ∧
@@ -1029,7 +1054,7 @@ private theorem hash32_clear_spillFrame (D F : Ptr → Prop) (h : List UInt8 →
       have hRd := readSlices_agree D (SvmState.ofMemMeta irMem md) (SvmState.ofMemMeta machMem md)
         a.1 a.2.1.toNat hAgree (hSafe hV).1
       have hAg := nullSlices_agree D (SvmState.ofMemMeta irMem md) (SvmState.ofMemMeta machMem md)
-        a.1 a.2.1.toNat hAgree (hSafe hV).1
+        a.1 a.2.1.toNat hAgree (hSafe hV).1 rfl
       cases hN : (SvmState.ofMemMeta irMem md).hasNullSlice a.1 a.2.1.toNat with
       | true => simp [hV', hN] at hIR
       | false =>

@@ -1,3 +1,5 @@
+import LeanSVM.Verify.MappedCertificateTest
+import LeanSVM.Verify.MappedSourceTest
 import LeanSVM.Verify.WalkKeepTest
 import LeanSVM.Verify.DslArithTest
 import LeanSVM.Verify.DslCertifyDiagTest
