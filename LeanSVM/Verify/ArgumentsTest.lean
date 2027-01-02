@@ -43,7 +43,15 @@ svm_call Place accounts Impl.Stamp arguments Order entry Program.entry opcode 0
 example (d : Place) : d.side = byteArrayRead d.ix 1 := rfl
 example (d : Place) : d.amount = byteArrayReadU64 d.ix 2 := rfl
 example (d : Place) : d.holder = byteArrayReadPubkey d.ix 10 := rfl
-example (d : Place) (i : Nat) : d.price i = byteArrayReadU64 d.ix (50 + 8 * i) := rfl
+example (d : Place) (i : Fin 3) : d.price i = byteArrayReadU64 d.ix (50 + 8 * i.val) := rfl
+example (d : Place) : d.price 2 = byteArrayReadU64 d.ix 66 := rfl
+
+-- the array has no element 3
+example (d : Place) : True := by
+  fail_if_success have := d.price 3
+  fail_if_success have := fun i : Nat => d.price i
+  have := d.price 2
+  trivial
 example (d : Place) : d.DataComplete = (74 ≤ d.ix.size) := rfl
 example (d : Place) : d.DataExact = (d.ix.size = 74) := rfl
 

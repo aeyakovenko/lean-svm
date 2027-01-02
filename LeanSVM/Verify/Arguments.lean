@@ -21,7 +21,9 @@ The fields follow each other from byte 1, after the opcode; `@ n` puts one elsew
   that number, and it is an error to use it in a handler that does not ask for that many bytes. The elements of an
   array are `arg.price0`, `arg.price1`, and so on.
 
-`svm_call .. arguments DepositArgs ..` gives a promise page `d.amount` for the same bytes. Nothing forces a handler to
+`svm_call .. arguments DepositArgs ..` gives a promise page `d.amount` for the same bytes. A promise that reads a
+field needs `d.DataComplete`: every byte past the end of the data reads as 0 (`byteArrayRead`), so on short data a
+field reads as the bytes that are there, with 0 for the others. Nothing forces a handler to
 read through the declaration that its page names: `DepositArgs.len` in the type of the handler is the visible link.
 -/
 

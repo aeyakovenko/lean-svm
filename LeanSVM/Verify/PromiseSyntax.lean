@@ -20,8 +20,11 @@ abbrev Cancel.ExactlyThisManyAccounts : Prop := Attempt.Exactly dispatch 5 Impl.
 `ExactlyThisManyAccounts` says that also with more it is refused; a promise names the one that holds.
 
 With `arguments DepositArgs` after the accounts there is, for every field of that `arguments` declaration,
-`abbrev Deposit.amount (d : Deposit) := byteArrayReadU64 d.ix 1` (an array takes the index: `d.price i`), and
-`d.DataComplete` and `d.DataExact`: the data has at least, or exactly, the declared length.
+`abbrev Deposit.amount (d : Deposit) := byteArrayReadU64 d.ix 1` (an array takes an index below its length:
+`d.price i`), and `d.DataComplete` and `d.DataExact`: the data has at least, or exactly, the declared length.
+A promise needs one of the two, or a premise that gives it: every byte past the end of the data reads as 0
+(`byteArrayRead`), so without it `d.amount` of a call with short data is the number made of the bytes that are
+there, with 0 for the others.
 
 With `passed markets : Market` at the end there is also
 `abbrev Cancel.markets (d : Cancel) := d.passed Market.readBytes`, the accounts after the declared ones.
@@ -39,7 +42,8 @@ namespace PromiseSyntax
 open Lean Elab Command
 
 syntax (name := svmCall) "svm_call " ident (ppSpace bracketedBinder)* &" accounts " ident
-  (&" arguments " ident)? &" entry " term:max &" opcode " term:max (&" records " (ident " : " ident),+)? (&" passed " ident " : " ident)? : command
+  (&" arguments " ident)? &" entry " term:max &" opcode " term:max (&" records " (ident " : " ident),+)?
+  (&" passed " ident " : " ident)? : command
 
 /-- Names that an account cannot have, since `d.name` already means something. -/
 private def taken : List Name :=
@@ -119,7 +123,9 @@ private def taken : List Name :=
         gen `(command| abbrev $(under f.name):ident $implicit* (d : $attempt) := $read $data $off)
       else
         let width : Term := quote f.kind.width
-        gen `(command| abbrev $(under f.name):ident $implicit* (d : $attempt) (i : Nat) :=
+        -- a bound, not a `Fin`: the numeral 3 of `Fin 3` is 0
+        let count : Term := quote f.count
+        gen `(command| abbrev $(under f.name):ident $implicit* (d : $attempt) (i : Nat) (_h : i < $count := by omega) :=
           $read $data ($off + $width * i))
       readers := readers.push ((← getCurrNamespace) ++ name.getId ++ f.name)
     let total : Term := quote (fields.foldl (fun m f => max m (f.off + f.bytes)) 0)
