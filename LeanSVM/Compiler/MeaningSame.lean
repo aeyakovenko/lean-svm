@@ -477,6 +477,9 @@ structure Env where
   splitPassed : Bool := false
   /-- The count of heartbeats at which the attempt with all joins gives up. -/
   deadline : Nat
+  /-- The threads of `svm_same.threads` that are free, for all that runs apart, also from a piece that runs apart
+  itself. `none`: each `apart` takes the number of threads that it is given. -/
+  spare : Option (IO.Ref Int) := none
 
 /-- A condition that was matched, whether it holds, and the proof of `c = True` or `c = False`. -/
 structure Fact where
@@ -5218,6 +5221,170 @@ def opposed? (facts : Array Fact) : MetaM (Option Expr) := do
     | none => seen := seen.insert cond (holds, f)
   return none
 
+/-- How many pieces of work start from the same state. One knows what was learned in the batches before. -/
+def batchSize : Nat := 64
+
+/-- What one piece of work has left. -/
+structure Done (α : Type) where
+  result : α
+  state : State
+  mctx : MetavarContext
+  /-- The heartbeats that it used. -/
+  used : Nat
+  /-- The constants that the thread added to its environment. The others do not have them. -/
+  added : List Name
+
+private def localConstants (env : Environment) : Array Name := env.constants.map₂.foldl (fun a n _ => a.push n) #[]
+
+/-- A worker of `onSpare`: it holds one of the free threads, and takes pieces until none is left. Where another
+thread is free and pieces are left, it starts one more worker. -/
+partial def spareWorker (spare : IO.Ref Int) (next : IO.Ref Nat) (tasks : IO.Ref (Array (Task Unit))) (pieces : Nat)
+    (act : Nat → BaseIO Unit) : BaseIO Unit := do
+  let i ← next.modifyGet fun i => (i, i + 1)
+  if i < pieces then
+    if i + 1 < pieces then
+      if ← spare.modifyGet fun free => if 0 < free then (true, free - 1) else (false, free) then
+        let task ← BaseIO.asTask (spareWorker spare next tasks pieces act) Task.Priority.dedicated
+        tasks.modify (·.push task)
+    act i
+    spareWorker spare next tasks pieces act
+  else
+    spare.modify (· + 1)
+
+/-- Runs `act` for each piece, on as many threads as are free at the time. The caller waits, so the first worker has
+its thread. -/
+def onSpare (spare : IO.Ref Int) (pieces : Nat) (act : Nat → BaseIO Unit) : BaseIO Unit := do
+  let next ← IO.mkRef 0
+  let tasks ← IO.mkRef (#[] : Array (Task Unit))
+  let first ← BaseIO.asTask (spareWorker spare next tasks pieces act) Task.Priority.dedicated
+  IO.wait first
+  -- A worker starts another one before it ends, so all are in the list once those before them have ended.
+  for k in [0:pieces] do
+    let some task := (← tasks.get)[k]? | break
+    IO.wait task
+  spare.modify (· - 1)
+
+/-- Runs each action of one batch, at most `threads` of them at a time, or with `Env.spare` as many as are free. With
+each goes what it works on: the goals that it assigns. One that fails on a thread, or that adds a constant there, which
+the others would not have, runs again on the main thread, where it has all that was learned before it: so an error is
+the one that the actions give one after the other.
+
+Lean counts heartbeats by the thread. Each action has `withRoom` of its own, which starts its count where it starts:
+what its thread did before does not matter. So the limit on one action is the same as on one thread. What is left of
+`Env.deadline`, which is for all of the function, is left to each action of the batch, and what they used is then
+counted on the main thread, where `checkBudget` sees it. -/
+def apart {α : Type} [Inhabited α] (threads : Nat) (work : Array (Array MVarId × SameM α)) : SameM (Array α) := do
+  let before ← get
+  let env ← read
+  let tests ← env.tests.get
+  let stood ← env.stood.mapM (·.get)
+  let named ← env.named.mapM (·.get)
+  let left := env.deadline - (← IO.getNumHeartbeats)
+  -- The state that every statement starts from.
+  let start : State :=
+    { before with
+      opened := #[], jumps := #[], lemmas := #[], failed := #[], gaveUp := 0, refused := {}, untested := {} }
+  let tacticContext ← readThe Tactic.Context
+  let tacticState ← getThe Tactic.State
+  let termContext ← readThe Term.Context
+  let termState ← getThe Term.State
+  let metaContext ← readThe Meta.Context
+  let metaState ← getThe Meta.State
+  let main ← getMCtx
+  let cancel := (← readThe Core.Context).cancelTk?
+  -- The actions are made here, in order: each gets names of its own.
+  let actions ← work.mapM fun (goals, piece) => do
+    let decls := goals.foldl (init := ({} : PersistentHashMap MVarId MetavarDecl)) fun all g =>
+      all.insert g (main.getDecl g)
+    let own : MetavarContext := { mvarCounter := main.mvarCounter, decls }
+    let act : Unit → CoreM (Done α) := fun _ => do
+      let envBefore := localConstants (← getEnv)
+      let started ← IO.getNumHeartbeats
+      let own' : Env := { env with
+        deadline := started + left
+        tests := ← IO.mkRef tests
+        stood := ← stood.mapM fun v => IO.mkRef v
+        named := ← named.mapM fun v => IO.mkRef v
+        stopped := some (← IO.mkRef 0) }
+      let run : SameM (α × State × MetavarContext) := do
+        let result ← piece
+        return (result, ← get, ← getMCtx)
+      let term : TermElabM (α × State × MetavarContext) :=
+        (((run.run own').run' start).run tacticContext).run' tacticState
+      let meta' : MetaM (α × State × MetavarContext) := term.run' termContext termState
+      let (result, state, mctx) ← meta'.run' metaContext { metaState with mctx := own, cache := {} }
+      let after := localConstants (← getEnv)
+      let added := if after.size == envBefore.size then [] else
+        let had : NameSet := envBefore.foldl NameSet.insert {}
+        (after.filter fun n => !had.contains n).toList
+      return { result, state, mctx, added, used := (← IO.getNumHeartbeats) - started }
+    Core.wrapAsync act cancel
+  let results ← IO.mkRef (Array.replicate work.size (none : Option (Except Unit (Done α))))
+  let one (i : Nat) : BaseIO Unit := do
+    let some act := actions[i]? | return
+    let r ← (act ()).toBaseIO
+    results.modify (·.set! i (some (r.mapError fun _ => ())))
+  match env.spare with
+  | some spare => onSpare spare work.size one
+  | none =>
+    let next ← IO.mkRef 0
+    let worker : BaseIO Unit := do
+      for _ in [0:work.size] do
+        let i ← next.modifyGet fun i => (i, i + 1)
+        if work.size ≤ i then break
+        one i
+    let tasks ← (Array.range (min threads work.size)).mapM fun _ => BaseIO.asTask worker Task.Priority.dedicated
+    for task in tasks do
+      IO.wait task
+  let mut out := #[]
+  for r in ← results.get, (goals, piece) in work do
+    let done? := match r with
+      | some (.ok done) => if done.added.isEmpty then some done else none
+      | _ => none
+    match done? with
+    | none =>
+      trace[svm.same] "a piece of work runs again on the main thread"
+      out := out.push (← piece)
+      checkBudget
+    | some done =>
+      out := out.push done.result
+      IO.addHeartbeats done.used
+      checkBudget
+      -- What the piece of work made goes into the one metavariable context.
+      modifyThe Meta.State fun s =>
+        let m := s.mctx
+        let base := done.mctx.decls.foldl (init := 0) fun k id d => if goals.contains id then k else max k (d.index + 1)
+        let decls := done.mctx.decls.foldl (init := m.decls) fun all id d =>
+          if goals.contains id then all else all.insert id { d with index := m.mvarCounter + d.index }
+        { s with mctx := { m with
+          mvarCounter := m.mvarCounter + base
+          decls
+          eAssignment := done.mctx.eAssignment.foldl (init := m.eAssignment) fun all k v => all.insert k v
+          lAssignment := done.mctx.lAssignment.foldl (init := m.lAssignment) fun all k v => all.insert k v
+          dAssignment := done.mctx.dAssignment.foldl (init := m.dAssignment) fun all k v => all.insert k v } }
+      modify fun s => { s with
+        opened := s.opened ++ done.state.opened
+        lemmas := s.lemmas ++ done.state.lemmas
+        failed := s.failed ++ done.state.failed
+        gaveUp := s.gaveUp + done.state.gaveUp
+        jumps := done.state.jumps.foldl (init := s.jumps) fun all (n, flags, js) =>
+          match all.findIdx? fun (n', flags', _) => n' == n && flags' == flags with
+          | some i => all.modify i fun (n, flags, have') => (n, flags, have' ++ js)
+          | none => all.push (n, flags, js)
+        learned := done.state.learned.fold (init := s.learned) fun all key found =>
+          let more := found.extract (before.learned.getD key #[]).size found.size
+          if more.isEmpty then all else all.insert key (all.getD key #[] ++ more) }
+  return out
+
+/-- `apart` for all of the pieces, batch by batch. A batch of one runs where it stands. -/
+def apartAll {α : Type} [Inhabited α] (threads : Nat) (work : Array (Array MVarId × SameM α)) : SameM (Array α) := do
+  let mut out := #[]
+  for k in [0:(work.size + batchSize - 1) / batchSize] do
+    let batch := work.extract (k * batchSize) ((k + 1) * batchSize)
+    if h : batch.size = 1 then out := out.push (← (batch[0]'(by omega)).2)
+    else out := out ++ (← apart (max 1 threads) batch)
+  return out
+
 mutual
 
 /-- The jumps to a join point as few statements that they follow from, one if possible. Each attempt counts for itself:
@@ -5322,9 +5489,17 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
     unless 1 < groups.size && groups.size < jumps.size do return none
     let before ← getMCtx
     let gaveUp := (← get).gaveUp
-    let gs ← groups.flatMapM fun js => do
-      if js.size < 2 then return js.map (·.goal)
-      else (← join js inMany).mapM fun g => withRoom do return (← g.intros).2
+    -- The groups have goals of their own, so they are joined apart from each other.
+    let pieces := groups.filter (1 < ·.size)
+    let done ← apartAll (svm_same.threads.get (← getOptions)) (pieces.map fun js => (js.map (·.goal), do
+      (← join js inMany).mapM fun g => withRoom do return (← g.intros).2))
+    let mut gs := #[]
+    let mut k := 0
+    for js in groups do
+      if js.size < 2 then gs := gs ++ js.map (·.goal)
+      else
+        gs := gs ++ done[k]!
+        k := k + 1
     if gs.size < jumps.size then
       if fewDone && gs.size < manyJumps then return some gs
       return some (← join (← gs.mapM fun g => withRoom (jumpOf g)) many)
@@ -5845,23 +6020,8 @@ Each piece of a batch starts from the state as it was before the batch, with a m
 its own goals and its own copy of every cache, and what it adds is put together in the order of the pieces. So the
 proof does not depend on how many of them run at the same time. -/
 
-/-- How many pieces of work start from the same state. One knows what was learned in the batches before. -/
-def batchSize : Nat := 64
-
 /-- A statement of the block that is still to be proved, with the `family` it is of. -/
 abbrev Work := Name × MVarId × Nat
-
-/-- What one piece of work has left. -/
-structure Done (α : Type) where
-  result : α
-  state : State
-  mctx : MetavarContext
-  /-- The heartbeats that it used. -/
-  used : Nat
-  /-- The constants that the thread added to its environment. The others do not have them. -/
-  added : List Name
-
-private def localConstants (env : Environment) : Array Name := env.constants.map₂.foldl (fun a n _ => a.push n) #[]
 
 /-- Proves the one statement, and with `drain` also all that it opens, the latest first. -/
 private def proveOne (prove : Name → MVarId → SameM Unit) (drain : Bool) (w : Work) : SameM Unit := do
@@ -5874,119 +6034,6 @@ private def proveOne (prove : Name → MVarId → SameM Unit) (drain : Bool) (w 
       let some (n, g, family) := (← get).opened.back? | break
       modify fun s => { s with opened := s.opened.pop, family }
       prove n g
-
-/-- Runs each action of one batch, at most `threads` of them at a time. With each goes what it works on: the goals
-that it assigns. One that fails on a thread, or that adds a constant there, which the others would not have, runs
-again on the main thread, where it has all that was learned before it: so an error is the one that the actions give
-one after the other.
-
-Lean counts heartbeats by the thread. Each action has `withRoom` of its own, which starts its count where it starts:
-what its thread did before does not matter. So the limit on one action is the same as on one thread. What is left of
-`Env.deadline`, which is for all of the function, is left to each action of the batch, and what they used is then
-counted on the main thread, where `checkBudget` sees it. -/
-def apart {α : Type} [Inhabited α] (threads : Nat) (work : Array (Array MVarId × SameM α)) : SameM (Array α) := do
-  let before ← get
-  let env ← read
-  let tests ← env.tests.get
-  let stood ← env.stood.mapM (·.get)
-  let named ← env.named.mapM (·.get)
-  let left := env.deadline - (← IO.getNumHeartbeats)
-  -- The state that every statement starts from.
-  let start : State := { before with opened := #[], jumps := #[], lemmas := #[], failed := #[], gaveUp := 0, refused := {}, untested := {} }
-  let tacticContext ← readThe Tactic.Context
-  let tacticState ← getThe Tactic.State
-  let termContext ← readThe Term.Context
-  let termState ← getThe Term.State
-  let metaContext ← readThe Meta.Context
-  let metaState ← getThe Meta.State
-  let main ← getMCtx
-  let cancel := (← readThe Core.Context).cancelTk?
-  -- The actions are made here, in order: each gets names of its own.
-  let actions ← work.mapM fun (goals, piece) => do
-    let decls := goals.foldl (init := ({} : PersistentHashMap MVarId MetavarDecl)) fun all g =>
-      all.insert g (main.getDecl g)
-    let own : MetavarContext := { mvarCounter := main.mvarCounter, decls }
-    let act : Unit → CoreM (Done α) := fun _ => do
-      let envBefore := localConstants (← getEnv)
-      let started ← IO.getNumHeartbeats
-      let own' : Env := { env with
-        deadline := started + left
-        tests := ← IO.mkRef tests
-        stood := ← stood.mapM fun v => IO.mkRef v
-        named := ← named.mapM fun v => IO.mkRef v
-        stopped := some (← IO.mkRef 0) }
-      let run : SameM (α × State × MetavarContext) := do
-        let result ← piece
-        return (result, ← get, ← getMCtx)
-      let term : TermElabM (α × State × MetavarContext) :=
-        (((run.run own').run' start).run tacticContext).run' tacticState
-      let meta' : MetaM (α × State × MetavarContext) := term.run' termContext termState
-      let (result, state, mctx) ← meta'.run' metaContext { metaState with mctx := own, cache := {} }
-      let after := localConstants (← getEnv)
-      let added := if after.size == envBefore.size then [] else
-        let had : NameSet := envBefore.foldl NameSet.insert {}
-        (after.filter fun n => !had.contains n).toList
-      return { result, state, mctx, added, used := (← IO.getNumHeartbeats) - started }
-    Core.wrapAsync act cancel
-  let next ← IO.mkRef 0
-  let results ← IO.mkRef (Array.replicate work.size (none : Option (Except Unit (Done α))))
-  let worker : BaseIO Unit := do
-    for _ in [0:work.size] do
-      let i ← next.modifyGet fun i => (i, i + 1)
-      let some act := actions[i]? | break
-      let r ← (act ()).toBaseIO
-      results.modify (·.set! i (some (r.mapError fun _ => ())))
-  let tasks ← (Array.range (min threads work.size)).mapM fun _ => BaseIO.asTask worker Task.Priority.dedicated
-  for task in tasks do
-    IO.wait task
-  let mut out := #[]
-  for r in ← results.get, (goals, piece) in work do
-    let done? := match r with
-      | some (.ok done) => if done.added.isEmpty then some done else none
-      | _ => none
-    match done? with
-    | none =>
-      trace[svm.same] "a piece of work runs again on the main thread"
-      out := out.push (← piece)
-      checkBudget
-    | some done =>
-      out := out.push done.result
-      IO.addHeartbeats done.used
-      checkBudget
-      -- What the piece of work made goes into the one metavariable context.
-      modifyThe Meta.State fun s =>
-        let m := s.mctx
-        let base := done.mctx.decls.foldl (init := 0) fun k id d => if goals.contains id then k else max k (d.index + 1)
-        let decls := done.mctx.decls.foldl (init := m.decls) fun all id d =>
-          if goals.contains id then all else all.insert id { d with index := m.mvarCounter + d.index }
-        { s with mctx := { m with
-          mvarCounter := m.mvarCounter + base
-          decls
-          eAssignment := done.mctx.eAssignment.foldl (init := m.eAssignment) fun all k v => all.insert k v
-          lAssignment := done.mctx.lAssignment.foldl (init := m.lAssignment) fun all k v => all.insert k v
-          dAssignment := done.mctx.dAssignment.foldl (init := m.dAssignment) fun all k v => all.insert k v } }
-      modify fun s => { s with
-        opened := s.opened ++ done.state.opened
-        lemmas := s.lemmas ++ done.state.lemmas
-        failed := s.failed ++ done.state.failed
-        gaveUp := s.gaveUp + done.state.gaveUp
-        jumps := done.state.jumps.foldl (init := s.jumps) fun all (n, flags, js) =>
-          match all.findIdx? fun (n', flags', _) => n' == n && flags' == flags with
-          | some i => all.modify i fun (n, flags, have') => (n, flags, have' ++ js)
-          | none => all.push (n, flags, js)
-        learned := done.state.learned.fold (init := s.learned) fun all key found =>
-          let more := found.extract (before.learned.getD key #[]).size found.size
-          if more.isEmpty then all else all.insert key (all.getD key #[] ++ more) }
-  return out
-
-/-- `apart` for all of the pieces, batch by batch. A batch of one runs where it stands. -/
-def apartAll {α : Type} [Inhabited α] (threads : Nat) (work : Array (Array MVarId × SameM α)) : SameM (Array α) := do
-  let mut out := #[]
-  for k in [0:(work.size + batchSize - 1) / batchSize] do
-    let batch := work.extract (k * batchSize) ((k + 1) * batchSize)
-    if h : batch.size = 1 then out := out.push (← (batch[0]'(by omega)).2)
-    else out := out ++ (← apart (max 1 threads) batch)
-  return out
 
 /-- `proveOne` for each of the statements, side by side. -/
 def proveAll (prove : Name → MVarId → SameM Unit) (threads : Nat) (drain : Bool) (work : Array Work) : SameM Unit := do
@@ -6328,7 +6375,9 @@ elab_rules : tactic
     let stood ← IO.mkRef {}
     let named ← IO.mkRef {}
     let stopped ← IO.mkRef 0
+    let spare ← IO.mkRef (Int.ofNat (svm_same.threads.get (← getOptions)) - 1)
     let known (allJoins : Bool) (deadline : Nat) : Same.Env := {
+      spare := some spare
       allJoins
       deadline
       tests
