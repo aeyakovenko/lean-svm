@@ -27,6 +27,7 @@ import LeanSVM.Verify.MeaningMemTest
 import LeanSVM.Verify.MeaningRefusalTest
 import LeanSVM.Verify.RootReturnTest
 import LeanSVM.Verify.DslPassedTest
+import LeanSVM.Verify.DslCallSizesTest
 import LeanSVM.Verify.CallOursTest
 import LeanSVM.Verify.HandlerMeetsCreateTest
 import LeanSVM.Verify.HandlerRouteTest

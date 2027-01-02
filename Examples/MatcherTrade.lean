@@ -47,7 +47,7 @@ svm_record_theorems Quote
 /-- The matcher's instruction 2: quote request number `requests`, for at most `maxAmount`. It is given its own quote
 account, writable, and the book, read-only, to know who asks. -/
 def ask : BoundCpiSpecExt (Fin Trade.count) (UInt64 × UInt64 × UInt64 × UInt64 × UInt64) Unit :=
-  BoundCpiSpecExt.unsigned (.field Trade.book Book.matcherOff) Trade.matcher 184 24
+  .call (.field Trade.book Book.matcherOff) Trade.matcher
     (fun (maxAmount, _, _, _, requests) _ _ => IxBytes.u8 2 (IxBytes.u64 requests (IxBytes.u64 maxAmount IxBytes.nil)))
     (fun _ _ _ => BoundEntries.cons Trade.quote true false (BoundEntries.cons Trade.book false false BoundEntries.nil))
 
@@ -153,14 +153,7 @@ def AllowedTradesSucceed : Prop := ∀ d : Call, Allowed d → MatcherAnswers d 
 
 /-! ## The proofs -/
 
-theorem ask_sized : Handler.WellSized ask := by
-  refine ⟨by decide, fun a slot b => ?_, by decide, fun a slot b => ?_, fun a slot b => ?_, nofun⟩
-  · change 17 ≤ 24
-    decide
-  · change 40 + 72 * 2 ≤ 184
-    decide
-  · simp only [ask, BoundCpiSpecExt.unsigned]
-    decide
+theorem ask_sized : Handler.WellSized ask := Handler.call_sized
 
 theorem trade_checked (now slot : UInt64) : (trade now).Checked slot := by
   refine ⟨fun x slot fs run => ⟨fun i => i.elim0, fun i => i.elim0⟩, ?_, ask_sized, fun x sats => ?_,
