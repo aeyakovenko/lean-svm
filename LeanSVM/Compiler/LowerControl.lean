@@ -1143,6 +1143,8 @@ def joinField : VarRep → List VReg → List VReg → Option (VarRep × List VR
   | .boolReg r, b :: bp, a :: ar => if r = b then some (.boolReg a, bp, ar) else none
   | .joinedStep t p, bt :: bp :: bps, at' :: ap :: ars =>
     if t = bt ∧ p = bp then some (.joinedStep at' ap, bps, ars) else none
+  | .joinedStruct t .unitAny e, bt :: bp :: bps, at' :: ap :: ars =>
+    if t = bt ∧ e = bp then some (.joinedStruct at' .unitAny ap, bps, ars) else none
   | _, _, _ => none
 
 /-- `joinField` over parameters, or over the fields of a record. -/
@@ -1240,7 +1242,33 @@ private theorem joinField_taken : ∀ (f : VarRep) (bp ar : List VReg) (out : Va
     | _ :: _ :: _, [], h => simp [joinField] at h
     | _ :: _ :: _, [_], h => simp [joinField] at h
   | .joinedPair _ _ _, _, _, _, _, _, h => by simp [joinField] at h
-  | .joinedStruct _ _ _, _, _, _, _, _, h => by simp [joinField] at h
+  | .joinedStruct t .unitAny e, bp, ar, out, bp', ar', h => by
+    match bp, ar, h with
+    | bt :: bq :: bp, at' :: ap :: ar, h =>
+      simp only [joinField] at h
+      split at h
+      next he =>
+        simp only [Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl, rfl⟩ := h
+        obtain ⟨rfl, rfl⟩ := he
+        refine ⟨[t, e], [at', ap], rfl, rfl, rfl, by simp [VarRep.slotWidth], fun st post hz v hv => ?_⟩
+        have h1 := hz t at' (by simp)
+        have h2 := hz e ap (by simp)
+        simpa only [VarRep.Matches, h1, h2] using hv
+      next => simp at h
+    | [], _, h => simp [joinField] at h
+    | [_], _, h => simp [joinField] at h
+    | _ :: _ :: _, [], h => simp [joinField] at h
+    | _ :: _ :: _, [_], h => simp [joinField] at h
+  | .joinedStruct _ (.reg _) _, _, _, _, _, _, h => by simp [joinField] at h
+  | .joinedStruct _ (.boolReg _) _, _, _, _, _, _, h => by simp [joinField] at h
+  | .joinedStruct _ (.joinedStep _ _) _, _, _, _, _, _, h => by simp [joinField] at h
+  | .joinedStruct _ (.joinedPair _ _ _) _, _, _, _, _, _, h => by simp [joinField] at h
+  | .joinedStruct _ (.joinedStruct _ _ _) _, _, _, _, _, _, h => by simp [joinField] at h
+  | .joinedStruct _ (.constScalar _) _, _, _, _, _, _, h => by simp [joinField] at h
+  | .joinedStruct _ (.constNat _) _, _, _, _, _, _, h => by simp [joinField] at h
+  | .joinedStruct _ .erased _, _, _, _, _, _, h => by simp [joinField] at h
+  | .joinedStruct _ (.ctorTag _ _) _, _, _, _, _, _, h => by simp [joinField] at h
   | .constScalar _, _, _, _, _, _, h => by simp [joinField] at h
   | .constNat _, _, _, _, _, _, h => by simp [joinField] at h
   | .unitAny, _, _, _, _, _, h => by simp [joinField] at h
