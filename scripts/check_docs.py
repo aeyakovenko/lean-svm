@@ -16,7 +16,7 @@ OUTSIDE = set(
     "edit_file has_one "
     # Agave runtime features.
     "account_data_direct_mapping replace_spl_token_with_p_token raise_cpi_nesting_limit_to_8 syscall_parameter_address_restrictions "
-    "virtual_address_space_adjustments "
+    "virtual_address_space_adjustments direct_account_pointers_in_program_input "
     # Placeholders for the files and names of a program's own repository.
     "Allocate Assign gov Assumptions.lean Audit/Common.lean Audit/Core.lean Check.lean Dispatch.lean Fixtures.lean MyProg.lean "
     "MyProtocol.lean SimpleOps.lean TypedHygieneCheck.lean VaultOps.lean FooNV dispatch_op_eq maxMoveBps progOk FooWitness "
