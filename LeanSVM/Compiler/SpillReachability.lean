@@ -4812,12 +4812,24 @@ private theorem envCallerBoxSafe_plain {saved : List (UInt64 × Nat × Nat)} {D 
     split at hSl
     · exact hSafe.2.1 sl hSl
     · cases hSl
-  have hBoxStore : ∀ dst sz, ∀ bs ∈ boxSlotsAfterStore env.boxSlots dst sz, bs.2.2.isCallerBox = false := by
-    intro dst sz bs hBs
+  have hBoxStore : ∀ dst sz b o v, ∀ bs ∈ boxSlotsAfterStore env.boxSlots dst sz b o v,
+      bs.2.2.isCallerBox = false := by
+    intro dst sz b o v bs hBs
     unfold boxSlotsAfterStore at hBs
+    dsimp only at hBs
     split at hBs
     · exact hSafe.2.2 bs hBs
-    · cases hBs
+    · split at hBs
+      · split at hBs
+        · split at hBs
+          · rename_i hC
+            simp only [Bool.and_eq_true, Bool.not_eq_true'] at hC
+            rcases List.mem_cons.mp hBs with rfl | hIn
+            · exact hC.2
+            · exact hSafe.2.2 bs (List.mem_filter.mp hIn).1
+          · exact hSafe.2.2 bs (List.mem_filter.mp hBs).1
+        · cases hBs
+      · cases hBs
   have hSlotStoreStack : ∀ o sz v, ∀ sl ∈ stackSlotsAfterStoreStack spLo spHi env.stackSlots o sz v,
       sl.2.isCallerBox = false := by
     intro o sz v sl hSl
@@ -5146,7 +5158,7 @@ private theorem envCallerBoxSafe_plain {saved : List (UInt64 × Nat × Nat)} {D 
       all_goals exact hKeep r, by
       dsimp only [spillStmtEnvRange]
       split
-      · exact ⟨hSlotStore _ _, hBoxStore _ _⟩
+      · exact ⟨hSlotStore _ _, hBoxStore _ _ _ _ _⟩
       · exact hSafe.2⟩
   | storeStack sz o _ | storeStackImm sz o _ =>
     simp only [evalIRStmt, Option.some.injEq] at he
