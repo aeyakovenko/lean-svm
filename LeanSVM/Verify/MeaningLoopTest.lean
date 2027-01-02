@@ -116,6 +116,16 @@ decreasing_by
 @[noinline] def stampEach (base off n : UInt64) : SolanaM Unit :=
   StepLoop.steps (fun j => stamp base j off) 0 n
 
+/-- The same loop, where the body computes what it passes (lean-svm#338): a sum, a difference and a constant.
+`off` is only read in the sums. -/
+@[noinline] def stampShifted (base off n : UInt64) : SolanaM Unit := do
+  StepLoop.steps (fun j => stamp base (off + 8 - j) 7) 0 n
+  StepLoop.steps (fun j => stamp (base + 16) j (j + off)) 0 n
+
+def shiftedEntry (input : Ptr) : SolanaM Unit := do
+  let n ← loadU64 input
+  stampShifted input n 4
+
 /-- Two words, as a structure. -/
 structure Pair where
   (low high : UInt64)
