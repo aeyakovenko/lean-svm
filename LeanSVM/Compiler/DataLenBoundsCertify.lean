@@ -4,7 +4,8 @@
   (`aeyakovenko/lean-svm#136`).
 
   A `PASS` is an IR-level fact about the optimized `SbfIR` program. See `DataLenBoundsSound` for
-  its premises.  A rejection means "not proven", not "out of bounds".
+  its premises.  A rejection means "not proven", not "out of bounds".  `sol_memcpy_`, `sol_memset_`
+  and `sol_memcmp_` are judged by the spans they read and write (`lean-svm#332`).
 -/
 import LeanSVM.Compiler.DataLenBoundsInfer
 

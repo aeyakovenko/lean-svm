@@ -71,6 +71,18 @@ def StmtAccessInBounds (regions : List (Ptr × AccountRegion)) (st : IRState) : 
       ∃ (h0 : 0 < args.size),
         AccountDataAccessInBounds regions (st.vregs args[0])
           (if sym == "sol_get_clock_sysvar" then 40 else 24)
+    else if sym == "sol_memcpy_" then
+      ∃ (_ : 2 < args.size),
+        AccountDataAccessInBounds regions (st.vregs args[0]) (st.vregs args[2]).toNat ∧
+        AccountDataAccessInBounds regions (st.vregs args[1]) (st.vregs args[2]).toNat
+    else if sym == "sol_memset_" then
+      ∃ (_ : 2 < args.size),
+        AccountDataAccessInBounds regions (st.vregs args[0]) (st.vregs args[2]).toNat
+    else if sym == "sol_memcmp_" then
+      ∃ (_ : 3 < args.size),
+        AccountDataAccessInBounds regions (st.vregs args[0]) (st.vregs args[2]).toNat ∧
+        AccountDataAccessInBounds regions (st.vregs args[1]) (st.vregs args[2]).toNat ∧
+        AccountDataAccessInBounds regions (st.vregs args[3]) 4
     else True
   | _ => True
 

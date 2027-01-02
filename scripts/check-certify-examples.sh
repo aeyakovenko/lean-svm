@@ -109,3 +109,15 @@ for name in copyToCell compareResultToCell copyToCellNoAlloc; do
   fi
   grep -Fq "TraceSpillSafe violation" "build/$name.log"
 done
+# Read bounds of programs that copy, fill and compare memory (lean-svm#332).
+for name in copyAndCompare copyTwoAccounts helperCopy; do
+  lake env .lake/build/bin/lean-svm certify Examples.MemoryCallsReadBounds "Examples.MemoryCallsReadBounds.$name"     --require-read-bounds >"build/read_bounds_$name.log" 2>&1 || { cat "build/read_bounds_$name.log"; exit 1; }
+  grep -Fq "read-bounds  : PASS" "build/read_bounds_$name.log"
+done
+for name in copyAndCompareShort helperCopyShort; do
+  if lake env .lake/build/bin/lean-svm certify Examples.MemoryCallsReadBounds "Examples.MemoryCallsReadBounds.$name"       --require-read-bounds >"build/read_bounds_$name.log" 2>&1; then
+    echo "Unexpected read-bounds acceptance of $name" >&2
+    exit 1
+  fi
+  grep -Fq "read-bounds" "build/read_bounds_$name.log"
+done
