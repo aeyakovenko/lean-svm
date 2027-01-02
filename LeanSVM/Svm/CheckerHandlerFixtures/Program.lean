@@ -40,7 +40,7 @@ def closeEntry (input : Ptr) : SolanaM Unit :=
   read := Pure.pure ()
   compute := fun _ _ => Pure.pure ()
   fields := nofun
-  call := BoundCpiSpecExt.unsigned (.const ⟨7, 0, 0, 0⟩) 2 112 8
+  call := BoundCpiSpecExt.unsigned (.const ⟨7, 0, 0, 0⟩) 2
     (fun _ _ _ => IxBytes.u8 1 IxBytes.nil) (fun _ _ _ => BoundEntries.cons 1 true false BoundEntries.nil)
   answerSpecs := [(1, { owner := .account 2, minSize := 8 })]
   answer := fun _ _ => Query.word 1 0

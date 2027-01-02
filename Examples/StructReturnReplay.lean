@@ -61,7 +61,7 @@ def walk : Walk 5 0 16 56 UInt64 UInt64 UInt8 (State × UInt64) where
 
 /-- Mint the total of pass 1. -/
 def mintTotal : BoundCpiSpecExt (Fin 5) UInt64 State :=
-  .unsigned (.const splTokenProgId) 4 256 16
+  .unsigned (.const splTokenProgId) 4
     (fun _ _ s => IxBytes.u8 7 (IxBytes.u64 s.a IxBytes.nil))
     (fun _ _ _ => BoundEntries.cons 1 true false (BoundEntries.cons 2 true false
       (BoundEntries.cons 3 false true BoundEntries.nil)))

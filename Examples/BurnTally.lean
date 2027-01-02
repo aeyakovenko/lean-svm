@@ -36,7 +36,7 @@ svm_record_theorems Tally
 
 /-- SPL Token's `Burn` of `amount` from the source. The owner signed the transaction, so the program signs nothing. -/
 def burn : BoundCpiSpecExt (Fin Burn.count) (UInt64 × UInt64) UInt64 :=
-  .unsigned (.const splTokenProgId) Burn.token 256 16
+  .unsigned (.const splTokenProgId) Burn.token
     (fun (amount, _) _ _ => IxBytes.u8 8 (IxBytes.u64 amount IxBytes.nil))
     (fun _ _ _ => BoundEntries.cons Burn.source true false (BoundEntries.cons Burn.mint true false
       (BoundEntries.cons Burn.owner false true BoundEntries.nil)))

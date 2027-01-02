@@ -53,7 +53,7 @@ program. Passed: market B. -/
     Query.pure { maxSize, mark, other, position, capital, openInterest, seq }
   compute := fun _ _ => Pure.pure ()
   fields := nofun
-  call := BoundCpiSpecExt.unsigned (.field 0 0) 3 112 24
+  call := BoundCpiSpecExt.unsigned (.field 0 0) 3
     (fun r _ _ => IxBytes.u8 2 (IxBytes.u64 r.seq (IxBytes.u64 r.maxSize IxBytes.nil)))
     (fun _ _ _ => BoundEntries.cons 2 true false BoundEntries.nil)
   answerSpecs := [(2, { owner := .account 3, minSize := 24 })]

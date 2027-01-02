@@ -265,7 +265,7 @@ def quiet : Handler 0 (Fin 4) 0 UInt64 Unit where
 
 /-- One token from account 1 to account 2, in the name of account 0. -/
 def sendOne : BoundCpiSpecExt (Fin 4) UInt64 Unit :=
-  .unsigned (.const splTokenProgId) 3 256 16
+  .unsigned (.const splTokenProgId) 3
     (fun _ _ _ => IxBytes.u8 3 (IxBytes.u64 1 IxBytes.nil))
     (fun _ _ _ => BoundEntries.cons 1 true false (BoundEntries.cons 2 true false
       (BoundEntries.cons 0 false true BoundEntries.nil)))

@@ -28,7 +28,7 @@ def cell : AccountSpec (Fin 7) := { writable := true, owner := .program, minSize
 
 /-- The token transfer of the amount in the instruction, from account 2 to account 3, in the name of account 4. -/
 def transfer : BoundCpiSpecExt (Fin 7) UInt64 Unit :=
-  .unsigned (.const splTokenProgId) 5 256 16
+  .unsigned (.const splTokenProgId) 5
     (fun amount _ _ => IxBytes.u8 3 (IxBytes.u64 amount IxBytes.nil))
     (fun _ _ _ => BoundEntries.cons 2 true false (BoundEntries.cons 3 true false
       (BoundEntries.cons 4 false true BoundEntries.nil)))

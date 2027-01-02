@@ -26,7 +26,7 @@ structure Pause where
 
 /-- `[context writable, portfolio read-only, authority signs]`, one byte, to the program the vault names. -/
 def stopQuoting : BoundCpiSpecExt (Fin 5) Pause Unit :=
-  .signed (field 0 8) 3 256 16
+  .signed (field 0 8) 3
     (fun _ _ _ => IxBytes.u8 3 IxBytes.nil)
     (fun _ _ _ => BoundEntries.cons 4 false true (BoundEntries.cons 1 false false
       (BoundEntries.cons 2 true false BoundEntries.nil)))

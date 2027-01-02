@@ -42,14 +42,13 @@ def authority : PdaCheck (Fin Withdraw.count) where
   tag     := 0x68747561
   account := Withdraw.authority
 
-/-- Core's instruction 1: pay `owed` to `payee`, signed by the authority. The markets go with it.
-760 bytes of reserve would hold the call. -/
+/-- Core's instruction 1: pay `owed` to `payee`, signed by the authority. The markets go with it. -/
 def payOut : BoundCpiSpecExt (Fin Withdraw.count) UInt64 Unit :=
-  { BoundCpiSpecExt.unsigned (.const coreProgram) Withdraw.core 1376 16
+  BoundCpiSpecExt.unsigned (.const coreProgram) Withdraw.core
       (fun owed _ _ => IxBytes.u8 1 (IxBytes.u64 owed IxBytes.nil))
       (fun _ _ _ => BoundEntries.cons Withdraw.authority false true
         (BoundEntries.cons Withdraw.payee true false BoundEntries.nil))
-    with passed := some 8 }
+    (passed := some 8)
 
 /-- The owner signs for a position of theirs. What is owed is read before it is set to zero. -/
 @[inline] def withdraw (_now : UInt64) : VerifiedHandlerN 1 (Fin Withdraw.count) 0 UInt64 Unit where
@@ -150,12 +149,12 @@ theorem payOut_sized : Handler.WellSized payOut := by
     fun max passing a slot b => ?_⟩
   · change 9 ≤ 16
     decide
-  · change 40 + 72 * 2 ≤ 1376
+  · change 40 + 72 * 2 ≤ 760
     decide
   · simp only [payOut, BoundCpiSpecExt.unsigned]
     decide
   · cases passing
-    change 40 + 72 * (2 + 8) ≤ 1376
+    change 40 + 72 * (2 + 8) ≤ 760
     decide
 
 /-- The bump a search found is the only one there is. -/

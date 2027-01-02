@@ -26,7 +26,7 @@ def authority : PdaCheck (Fin 5) where
 
 /-- The amount due, from the vault (2) to the staking account (3), signed for account 1. -/
 def sendRewards : BoundCpiSpecExt (Fin 5) UInt64 Unit :=
-  .unsigned (.const splTokenProgId) 4 256 16
+  .unsigned (.const splTokenProgId) 4
     (fun due _ _ => IxBytes.u8 3 (IxBytes.u64 due IxBytes.nil))
     (fun _ _ _ => BoundEntries.cons 2 true false (BoundEntries.cons 3 true false
       (BoundEntries.cons 1 false true BoundEntries.nil)))

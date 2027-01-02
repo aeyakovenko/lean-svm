@@ -47,7 +47,7 @@ svm_record_theorems Quote
 /-- The matcher's instruction 2: quote request number `requests`, for at most `maxAmount`. It is given its own quote
 account, writable, and the book, read-only, to know who asks. -/
 def ask : BoundCpiSpecExt (Fin Trade.count) (UInt64 × UInt64 × UInt64 × UInt64 × UInt64) Unit :=
-  BoundCpiSpecExt.unsigned (.field Trade.book Book.matcherOff) Trade.matcher 184 24
+  BoundCpiSpecExt.unsigned (.field Trade.book Book.matcherOff) Trade.matcher
     (fun (maxAmount, _, _, _, requests) _ _ => IxBytes.u8 2 (IxBytes.u64 requests (IxBytes.u64 maxAmount IxBytes.nil)))
     (fun _ _ _ => BoundEntries.cons Trade.quote true false (BoundEntries.cons Trade.book false false BoundEntries.nil))
 

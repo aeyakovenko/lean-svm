@@ -61,7 +61,7 @@ def treasury : PdaCheck (Fin 4) where
 
 /-- One token from account 1 to account 2, in the name of the treasury. -/
 def giveOne : BoundCpiSpecExt (Fin 4) Unit Unit :=
-  .unsigned (.const splTokenProgId) 3 256 16
+  .unsigned (.const splTokenProgId) 3
     (fun _ _ _ => IxBytes.u8 3 (IxBytes.u64 1 IxBytes.nil))
     (fun _ _ _ => BoundEntries.cons 1 true false (BoundEntries.cons 2 true false
       (BoundEntries.cons 0 false true BoundEntries.nil)))
@@ -83,7 +83,7 @@ def payer : PdaCheck (Fin 6) where
 
 /-- `giveOne` on those accounts. -/
 def payOne : BoundCpiSpecExt (Fin 6) Unit Unit :=
-  .unsigned (.const splTokenProgId) 3 256 16
+  .unsigned (.const splTokenProgId) 3
     (fun _ _ _ => IxBytes.u8 3 (IxBytes.u64 1 IxBytes.nil))
     (fun _ _ _ => BoundEntries.cons 1 true false (BoundEntries.cons 2 true false
       (BoundEntries.cons 0 false true BoundEntries.nil)))

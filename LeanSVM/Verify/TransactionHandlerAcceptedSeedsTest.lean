@@ -36,7 +36,7 @@ structure Due where
 
 /-- `[target writable, address signs]`, to the callee, signed by the tag, the record's key and the record's bump. -/
 def poke : BoundCpiSpecExt (Fin 4) Due Unit :=
-  .signed (.const callee) 3 256 16
+  .signed (.const callee) 3
     (fun due _ _ => IxBytes.u8 9 (IxBytes.u64 due.amount IxBytes.nil))
     (fun _ _ _ => BoundEntries.cons 1 true false (BoundEntries.cons 2 false true BoundEntries.nil))
     (fun due _ _ => { tag := 0x746c7576, seed1 := some (.account 0), bump := due.bump })
@@ -92,9 +92,9 @@ private theorem sized : Handler.WellSized poke := by
   refine ⟨by decide, fun _ _ _ => ?_, by decide, fun _ _ _ => ?_, fun _ _ _ => ?_, fun _ h => nomatch h⟩
   · change 9 ≤ 16
     decide
-  · change 40 + 72 * 2 ≤ 256
+  · change 40 + 72 * 2 ≤ 184
     decide
-  · change STACK_MEM_LO.toNat + (16 : UInt64).toNat + (72 : UInt64).toNat + (256 : UInt64).toNat ≤
+  · change STACK_MEM_LO.toNat + (16 : UInt64).toNat + (72 : UInt64).toNat + (184 : UInt64).toNat ≤
       (STACK_MEM_HI - 40).toNat
     decide
 

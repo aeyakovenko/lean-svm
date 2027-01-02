@@ -177,7 +177,7 @@ theorem entry_stages {post : SvmState} (run : entry ACC_MEM_LO before = .ok () p
 /-! ### The call of a DSL handler -/
 
 def spec : BoundCpiSpecExt (Fin 3) Unit Unit :=
-  .unsigned (.const calleeId) 1 128 16 (fun _ _ _ => payload) (fun _ _ _ => passed)
+  .unsigned (.const calleeId) 1 (fun _ _ _ => payload) (fun _ _ _ => passed)
 
 /-- A handler that has read the clock and written nothing, at the place of its call. -/
 def atCall : SvmState := { before with stackSp := STACK_MEM_HI - 40 }
@@ -189,7 +189,7 @@ theorem after_calls : ∃ post call, spec.toAfter () 0 () cursor atCall = .ok ()
   have key : accKey atCall (slots.slotPtr 1) = calleeId :=
     (still.slot (i := (⟨1, by decide⟩ : Fin metas.length)) rfl).1
   obtain ⟨post, run⟩ : ∃ post, spec.toAfter () 0 () cursor atCall = .ok () post := call_accepted (b := slots)
-    (idx := id) (target := .const calleeId) (reserve := 128)
+    (idx := id) (target := .const calleeId) (reserve := 112)
     (ixReserve := 16) (ix := payload) (entries := passed) (err := Err.incorrectProgramId)
     (j := (⟨1, by decide⟩ : Fin metas.length)) (by decide) (by decide) (by decide) (by decide) (by decide)
     (by decide) still rfl key not_builtin (by decide)

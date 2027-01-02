@@ -20,7 +20,7 @@ private def calleeId : Pubkey := ⟨99, 0, 0, 0⟩
 
 /-- The program in slot 0 gets the one data byte 7 and no account. -/
 def pingCall : BoundCpiSpecExt (Fin 1) Unit Unit :=
-  BoundCpiSpecExt.unsigned (.const calleeId) 0 40 8 (fun _ _ _ => IxBytes.u8 7 IxBytes.nil)
+  BoundCpiSpecExt.unsigned (.const calleeId) 0 (fun _ _ _ => IxBytes.u8 7 IxBytes.nil)
     (fun _ _ _ => BoundEntries.nil)
 
 def ping (_ : UInt64) : Handler 0 (Fin 1) 0 Unit Unit where
@@ -312,7 +312,7 @@ theorem field_kept : (TargetKey.field (0 : Fin 1) 40).apartFrom 0 [8, 16, 72] = 
 
 /-- As `pingCall`, for the program whose key is at the start of account 1. -/
 def fieldCall : BoundCpiSpecExt (Fin 2) Unit Unit :=
-  BoundCpiSpecExt.unsigned (.field 1 0) 0 40 8 (fun _ _ _ => IxBytes.u8 7 IxBytes.nil) (fun _ _ _ => BoundEntries.nil)
+  BoundCpiSpecExt.unsigned (.field 1 0) 0 (fun _ _ _ => IxBytes.u8 7 IxBytes.nil) (fun _ _ _ => BoundEntries.nil)
 
 def fieldPing (_ : UInt64) : Handler 0 (Fin 2) 0 Unit Unit where
   targets := Fin.elim0

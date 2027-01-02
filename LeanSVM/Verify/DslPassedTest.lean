@@ -23,10 +23,10 @@ def authority : PdaCheck (Fin 4) where
 
 /-- The number 7 and the amount, to account 3, with the address signing and up to 16 further accounts. -/
 def forward : BoundCpiSpecExt (Fin 4) UInt64 Unit :=
-  { BoundCpiSpecExt.unsigned (.account 3) 3 1376 16
+  BoundCpiSpecExt.unsigned (.account 3) 3
       (fun amount _ _ => IxBytes.u8 7 (IxBytes.u64 amount IxBytes.nil))
       (fun _ _ _ => BoundEntries.cons 1 false true (BoundEntries.cons 3 false false BoundEntries.nil))
-    with passed := some 16 }
+    (passed := some 16)
 
 arguments RecordArgs where
   amount : u64 @ 0
@@ -105,12 +105,12 @@ theorem forward_sized : Handler.WellSized forward := by
     fun max passing a slot b => ?_⟩
   · change 9 ≤ 16
     decide
-  · change 40 + 72 * 2 ≤ 1376
+  · change 40 + 72 * 2 ≤ 1336
     decide
   · simp only [forward, BoundCpiSpecExt.unsigned]
     decide
   · cases passing
-    change 40 + 72 * (2 + 16) ≤ 1376
+    change 40 + 72 * (2 + 16) ≤ 1336
     decide
 
 theorem record_safe (now : UInt64) : (recordAndForward now).toUpdateN.Safe := by

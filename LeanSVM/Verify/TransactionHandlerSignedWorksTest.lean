@@ -26,7 +26,7 @@ private def pda : Pubkey := ⟨5734459557553534251, 5184284971611924122, 1398233
 
 /-- The program in slot 4 gets the data byte 7 and the pool's address, as a signer. -/
 def signedPing : BoundCpiSpecExt (Fin 5) UInt64 Unit :=
-  BoundCpiSpecExt.unsigned (.const calleeId) 4 128 8 (fun _ _ _ => IxBytes.u8 7 IxBytes.nil)
+  BoundCpiSpecExt.unsigned (.const calleeId) 4 (fun _ _ _ => IxBytes.u8 7 IxBytes.nil)
     (fun _ _ _ => BoundEntries.cons 1 false true BoundEntries.nil)
 
 /-- What the called program does: it accepts every call to it, and changes nothing. -/

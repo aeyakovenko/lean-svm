@@ -30,7 +30,7 @@ private def pda : Pubkey := ⟨5734459557553534251, 5184284971611924122, 1398233
 
 /-- The amount due, minted from the mint (2) to the staking account (3), signed for account 1. -/
 def mintRewards : BoundCpiSpecExt (Fin 5) UInt64 Unit :=
-  .unsigned (.const splTokenProgId) 4 256 16
+  .unsigned (.const splTokenProgId) 4
     (fun due _ _ => IxBytes.u8 7 (IxBytes.u64 due IxBytes.nil))
     (fun _ _ _ => BoundEntries.cons 2 true false (BoundEntries.cons 3 true false
       (BoundEntries.cons 1 false true BoundEntries.nil)))

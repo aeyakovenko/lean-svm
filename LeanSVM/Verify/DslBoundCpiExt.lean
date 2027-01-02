@@ -1,5 +1,5 @@
 import LeanSVM.Verify.DslUnrollAttr
-import LeanSVM.Verify.DslBoundCpiInvoke
+import LeanSVM.Verify.CallSizes
 
 /-!
 # LeanSVM.Verify.DslBoundCpiExt
@@ -10,7 +10,8 @@ Deliverable for `lean-svm#138` (`#128` Item `#26` gap) — a declared bound call
 - Straight-line declarative instruction data (`IxBytes`),
 - Straight-line declarative account entries (`BoundEntries ι`) driving both metas and infos
   with 0-heap sBPF v3 compilability (`compileEntrypointCertifiedStrict`),
-- `invokeBoundExt_spec`, `invokeBoundExt_rejects_wrong_target` and `BoundCpiSpecExt`.
+- `invokeBoundExt_spec`, `invokeBoundExt_rejects_wrong_target` and `BoundCpiSpecExt`, made with `unsigned` or
+  `signed`, which compute the two stack sizes (`CallSizes`).
 -/
 set_option autoImplicit false
 
@@ -37,7 +38,8 @@ structure BoundCpiSpecExt (ι α β : Type) where
   /-- `some max`: after `entries`, the call also gets every account after the handler's declared ones, in order,
   read-only and not as a signer. More than `max` of them fail the instruction, and so does one that repeats an
   earlier account of the instruction, a declared one too. `max` is at most `maxPassed`, and `reserve` at least
-  `40 + 72 * (number of entries + max)`. -/
+  `40 + 72 * (number of entries + max)`: give `max` to `unsigned` or `signed` as `(passed := some max)`, not with
+  `{ call with passed := some max }`, which keeps the sizes of `call`. -/
   passed    : Option Nat := none
 
 namespace BoundCpiSpecExt
@@ -67,19 +69,27 @@ variable {ι α β : Type}
   | some max => invokeBoundPassed spec.target spec.reserve spec.ixReserve (p.slot spec.progSlot)
       (spec.data a slot b) (spec.entries a slot b) (some (.checked signer)) p max spec.err
 
-@[inline, dsl_unroll] def unsigned (target : TargetKey ι) (progSlot : ι) (reserve ixReserve : UInt64)
+/-- A call that the handler makes without a signer of its own. The two stack sizes are computed from the call
+(`CallSizes`). -/
+@[inline, dsl_unroll] def unsigned (target : TargetKey ι) (progSlot : ι)
     (data : α → UInt64 → β → IxBytes)
     (entries : α → UInt64 → β → BoundEntries ι)
-    (err : UInt64 := Err.incorrectProgramId) : BoundCpiSpecExt ι α β :=
-  { target, progSlot, reserve, ixReserve, data, entries, signer := fun _ _ _ => none, err }
+    (err : UInt64 := Err.incorrectProgramId)
+    (passed : Option Nat := none)
+    (sizes : CallSizes data entries passed := by call_sizes) : BoundCpiSpecExt ι α β :=
+  { target, progSlot, reserve := sizes.reserve, ixReserve := sizes.ixReserve, data, entries,
+    signer := fun _ _ _ => none, err, passed }
 
-@[inline] def signed (target : TargetKey ι) (progSlot : ι) (reserve ixReserve : UInt64)
+/-- `unsigned` with a program address that signs. -/
+@[inline, dsl_unroll] def signed (target : TargetKey ι) (progSlot : ι)
     (data : α → UInt64 → β → IxBytes)
     (entries : α → UInt64 → β → BoundEntries ι)
     (signer : α → UInt64 → β → PdaSpecN ι)
-    (err : UInt64 := Err.incorrectProgramId) : BoundCpiSpecExt ι α β :=
-  { target, progSlot, reserve, ixReserve, data, entries,
-    signer := fun a s b => some (signer a s b), err }
+    (err : UInt64 := Err.incorrectProgramId)
+    (passed : Option Nat := none)
+    (sizes : CallSizes data entries passed := by call_sizes) : BoundCpiSpecExt ι α β :=
+  { target, progSlot, reserve := sizes.reserve, ixReserve := sizes.ixReserve, data, entries,
+    signer := fun a s b => some (signer a s b), err, passed }
 
 end BoundCpiSpecExt
 
