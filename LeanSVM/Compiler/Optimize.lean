@@ -954,7 +954,20 @@ def dceKeepStmt (used : Std.HashSet VReg) (s : Stmt) : Bool :=
 def dceFilterStmts (used : Std.HashSet VReg) (stmts : Array Stmt) : Array Stmt :=
   stmts.filter (dceKeepStmt used)
 
-/-- Dead Code & Dead Block-Parameter Elimination. -/
+/-- A syscall whose result is never read keeps its effects and loses the result register, so that `CodeGen` emits no
+    move out of `r0` for it. -/
+def dropUnusedResult (live : VReg → Bool) (s : Stmt) : Stmt :=
+  match s with
+  | .syscall (some d) sym args => if live d then s else .syscall none sym args
+  | _ => s
+
+/-- Does `dropUnusedResult` change `s`? -/
+def hasUnusedResult (live : VReg → Bool) (s : Stmt) : Bool :=
+  match s with
+  | .syscall (some d) _ _ => !live d
+  | _ => false
+
+/-- Dead Code, Unused Syscall Result & Dead Block-Parameter Elimination. -/
 private def dcePass (f : Func) : Func × Bool := Id.run do
   let mut used : Std.HashSet VReg := {}
   for blk in f.blocks do
@@ -1013,8 +1026,9 @@ private def dcePass (f : Func) : Func × Bool := Id.run do
       | other => other
     if newTerm != blk.term then changed := true
     let kept := dceFilterStmts used blk.stmts
-    if kept.size != blk.stmts.size then changed := true
-    newBlocks := newBlocks.push { blk with params := newParams, stmts := kept, term := newTerm }
+    if kept.size != blk.stmts.size || kept.any (hasUnusedResult used.contains) then changed := true
+    newBlocks := newBlocks.push
+      { blk with params := newParams, stmts := kept.map (dropUnusedResult used.contains), term := newTerm }
   return ({ f with blocks := newBlocks }, changed)
 
 /-- Tail Merging + Forwarding-Trampoline Collapse + Unreachable Block Pruning.
