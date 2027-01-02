@@ -31,12 +31,12 @@ private theorem entry_cursorInv_ix {cert : DataLenBoundsCert} {layout : DataLenL
     (hValid : ValidDataLenMemState cert layout prog x)
     (hNoCpi : noCpi = true → funcHasNoCpi prog.entry = true)
     (hBlk0 : findBlock? prog.entry.blocks.toList 0 = some b0) :
-    CursorInv cert layout prog x.hostState noCpi cert.entry
+    CursorInv cert layout prog x.hostState noCpi (AllocBound.room 32) cert.entry
       (initCursorIx prog x layout.ixBase b0) := by
   have hProg' := hProg
   simp only [checkDataLenBounds, Bool.and_eq_true] at hProg'
   exact entry_cursorInv_of_env hProg hValid
-    (entry_init_env_holds_ix hProg'.1.1 hIxAbi hValid) hNoCpi hBlk0
+    (entry_init_env_holds_ix hProg'.1.1.2 hIxAbi hValid) hNoCpi hBlk0
 
 /-- `checkDataLenBounds_sound` for a certificate using the instruction-data argument.  The entry
     state passes `layout.ixBase` in r2. -/
@@ -136,6 +136,7 @@ theorem checkMemAccess_ix_dichotomy {layout : DataLenLayout} {env : DataLenEnv} 
   have hoGe : -32768 ≤ off.toInt := Int16.le_toInt off
   have hoLe : off.toInt < 32768 := Int16.toInt_lt off
   have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
+  have hCell := stackCell_toNat
   have hInGe := layout.hInputGe
   have hInNW := layout.hInputNW
   have hIxGe := layout.hIxGe
@@ -219,6 +220,13 @@ theorem checkMemAccess_ix_dichotomy {layout : DataLenLayout} {env : DataLenEnv} 
     rcases hb with ⟨hLo, hHi⟩
     have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
     omega
+  | bufPtr room =>
+    refine Or.inl ?_
+    rw [hk] at hb hChk
+    simp only [PtrKindHolds] at hb
+    simp only [checkMemAccess, decide_eq_true_eq] at hChk
+    have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
+    omega
   | rodataPtr =>
     refine Or.inl ?_
     rw [hk] at hb hChk
@@ -253,15 +261,15 @@ private theorem walkReadOk_below_ix {layout : DataLenLayout} {env : DataLenEnv} 
 /-- At any cursor satisfying `CursorInv`, the next load is below the instruction data, inside it,
     or inside `program_id`. -/
 theorem cursorInv_load_ix {cert : DataLenBoundsCert} {layout : DataLenLayout}
-    {prog : Program} {h0 : SvmMeta} {noCpi : Bool} {fcert : FuncDataLenCert}
+    {prog : Program} {h0 : SvmMeta} {noCpi : Bool} {most : Nat} {fcert : FuncDataLenCert}
     {c : IRCursor} {sz : MemSize} {d base : VReg} {off : Int16} {rest : List Stmt}
     (hMinSlots : cert.minSlots ≤ layout.slots.length)
-    (hInv : CursorInv cert layout prog h0 noCpi fcert c)
+    (hInv : CursorInv cert layout prog h0 noCpi most fcert c)
     (hStmts : c.stmts = .load sz d base off :: rest) :
     (c.st.vregs base + signExt16 off).toNat + rodataStride sz ≤ layout.ixBase.toNat - 8 ∨
       IxAccessInBounds layout (c.st.vregs base + signExt16 off) (rodataStride sz) ∨
       ProgramIdAccessInBounds layout (c.st.vregs base + signExt16 off) (rodataStride sz) := by
-  rcases hInv with ⟨_, _, _, _, env, _, _, _, hChk, _, hEnv, _, _, _⟩
+  rcases hInv with ⟨_, _, _, _, _, env, _, _, _, hChk, _, hEnv, _, _, _⟩
   rw [hStmts] at hChk
   simp only [checkAndStepStmts] at hChk
   cases hOne : checkAndStepStmt cert.minSlots fcert.rank prog.helpers.toList cert.helpers env
@@ -302,7 +310,7 @@ theorem checkDataLenBounds_ix_loads {cert : DataLenBoundsCert} {layout : DataLen
   have hProg' := hProg
   simp only [checkDataLenBounds, Bool.and_eq_true] at hProg'
   have hInv0 := entry_cursorInv_of_env (noCpi := false) hProg hValid.toValidDataLenMemState
-    (entry_init_env_holds hProg'.1.1 hValid) (fun h => by cases h) hBlk0
+    (entry_init_env_holds hProg'.1.1.2 hValid) (fun h => by cases h) hBlk0
   obtain ⟨_, h1 | ⟨_, h1⟩⟩ :=
     reachWithCalls_preserves_cursorInv hProg hValid.hMinSlots hReach (Or.inr hCpi) hInv0
   · exact cursorInv_load_ix hValid.hMinSlots h1 hStmts

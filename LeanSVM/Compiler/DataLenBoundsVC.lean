@@ -17,6 +17,8 @@
   - A loop over a runtime account count (`skipAccounts`) is followed by the relational walk
     facts of `DataLenBoundsWalk`.  The duplicate-marker byte of a slot is `0xff` before any CPI,
     so the duplicate branch of the walk is infeasible and is not checked.
+  - `alloc d size` produces `bufPtr size`, the room left in a buffer of `stackAlloc`.  The buffers of
+    the whole program must fit on the stack (`AllocBound.checkAllocBound`)
   - Every `load` / `store` / `storeImm` on `slotData` or `slotBase` checks bounds against
     `minLen[slot]`, rejecting unguarded or unknown-pointer dereferences
   - CFG edge subsumption (`envSrc ⊑ envDst`) and helper call contracts are checked in a single
@@ -27,6 +29,7 @@
   contracts are inferred from call sites in `DataLenBoundsInfer`.
 -/
 import LeanSVM.Compiler.DataLenBoundsWalk
+import LeanSVM.Compiler.AllocCheck
 import LeanSVM.SBPF.IsaSemantics
 import LeanSVM.Types
 
@@ -61,6 +64,8 @@ inductive PtrKind where
   | progId
   | numAccs
   | stackPtr
+  /-- `room` more bytes of a buffer of `stackAlloc`. -/
+  | bufPtr (room : Nat)
   | rodataPtr
   | constVal (v : UInt64)
   | cmpLen (op : CmpOp) (slot : Nat) (bound : UInt64)
@@ -240,6 +245,22 @@ def isMemReadSyscall (sym : String) : Bool :=
 def isStackOutSyscall (sym : String) : Bool :=
   sym == "sol_get_clock_sysvar" || sym == "sol_get_rent_sysvar"
 
+/-- Such a syscall writes to the stack: into a frame, or into a buffer with room for it. -/
+def stackOutOk (sym : String) (out : PtrKind) : Bool :=
+  match out with
+  | .stackPtr => true
+  | .bufPtr room => decide ((if sym == "sol_get_clock_sysvar" then 40 else 24) ≤ room)
+  | _ => false
+
+/-- A CPI writes data lengths into the array of account infos, 56 bytes each: it must not reach the count of the
+    bytes that `stackAlloc` took, which lies behind the last buffer. -/
+def cpiInfosOk (infos count : PtrKind) : Bool :=
+  match infos, count with
+  | _, .constVal 0 => true
+  | .stackPtr, _ => true
+  | .bufPtr room, .constVal n => decide (56 * n.toNat ≤ room)
+  | _, _ => false
+
 /-- Syscalls that may perform CPI and therefore invalidate cached `data_len` bounds. -/
 def isCpiSyscall (sym : String) : Bool :=
   sym == "sol_invoke_signed_c"
@@ -283,6 +304,8 @@ def checkMemAccess (env : DataLenEnv) (isWrite : Bool) (baseKind : PtrKind)
     !isWrite && decide (0 ≤ disp ∧ disp + (w : Int) ≤ 32)
   | .stackPtr =>
     decide (w ≤ 1024)
+  | .bufPtr room =>
+    decide (0 ≤ disp ∧ disp + (w : Int) ≤ room)
   | .rodataPtr =>
     !isWrite && decide (0 ≤ disp ∧ disp + (w : Int) ≤ maxTrackedRodataOff)
   | _ => false
@@ -341,6 +364,10 @@ def transferBinImm (numSlots : Nat) (preCpi : Bool) (op : BinOp) (lhs : PtrKind)
       let off' := off + cInt
       if decide (-8 ≤ off' ∧ off' ≤ maxTrackedIxOff) then .ixData off' else .unknown
     | _ => .unknown
+  | .bufPtr room =>
+    match op with
+    | .add64 => if decide (0 ≤ cInt ∧ cInt ≤ room) then .bufPtr (room - cInt.toNat) else .unknown
+    | _ => .unknown
   | .constVal a =>
     match op.evalConst a cU64 with
     | some v => .constVal v
@@ -361,6 +388,7 @@ def transferAddPtrConst (numSlots : Nat) (preCpi : Bool) (p : PtrKind) (c : UInt
   | .ixData off =>
     let off' := off + (c.toNat : Int)
     if decide (-8 ≤ off' ∧ off' ≤ maxTrackedIxOff) then .ixData off' else .unknown
+  | .bufPtr room => if decide (c.toNat ≤ room) then .bufPtr (room - c.toNat) else .unknown
   | _ => .unknown
 
 /-- Helper for commutative `and64` stride alignment. -/
@@ -539,7 +567,7 @@ def checkAndStepStmtCore (numSlots curRank : Nat) (helpers : List Func)
   | .storeStackImm _ _ _ => some env
   | .stackAddr d _ => some (env.setReg d .stackPtr)
   | .rodataLoad _ d _ _ _ => some (env.setReg d .unknown)
-  | .alloc d _ => some (env.setReg d .unknown)
+  | .alloc d size => some (env.setReg d (.bufPtr size.toInt.toNat))
   | .callTagWord t w lbl args =>
     -- as `.call`, but nothing is claimed about the two results
     match helpers.find? (fun h => h.labelPrefix == lbl) with
@@ -563,13 +591,17 @@ def checkAndStepStmtCore (numSlots curRank : Nat) (helpers : List Func)
       else none
     else if isStackOutSyscall sym then
       if h0 : 0 < args.size then
-        if env.getReg args[0] == .stackPtr then
+        if stackOutOk sym (env.getReg args[0]) then
           some (match dst? with | some d => env.setReg d .unknown | none => env)
         else none
       else none
     else if isCpiSyscall sym then
-      let env1 := env.scrubDataLen
-      some (match dst? with | some d => env1.setReg d .unknown | none => env1)
+      if h2 : 2 < args.size then
+        if cpiInfosOk (env.getReg args[1]) (env.getReg args[2]) then
+          let env1 := env.scrubDataLen
+          some (match dst? with | some d => env1.setReg d .unknown | none => env1)
+        else none
+      else none
     else
       none
   | .call dst? lbl args =>
@@ -751,9 +783,11 @@ def funcHasNoCpi (f : Func) : Bool :=
       | .syscall _ sym _ => !isCpiSyscall sym
       | _ => true
 
-/-- Pure executable certificate checker `checkDataLenBounds : DataLenBoundsCert → Program → Bool`. -/
+/-- Pure executable certificate checker `checkDataLenBounds : DataLenBoundsCert → Program → Bool`.
+    A program with `stackAlloc` must also take a bounded number of bytes: then its buffers are on the stack. -/
 def checkDataLenBounds (cert : DataLenBoundsCert) (prog : Program) : Bool :=
   let helpers := prog.helpers.toList
+  (!prog.allocates || AllocBound.checkAllocBound prog 32) &&
   checkEntryAbi prog.entry cert.entry &&
   checkFuncDataLenBounds cert.minSlots helpers cert.helpers prog.entry cert.entry &&
   cert.helpers.all fun p =>

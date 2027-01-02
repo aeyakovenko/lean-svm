@@ -303,7 +303,7 @@ def ReadBoundsSafe (rodataBytes : ByteArray) (rodataBase : UInt64)
 /-- An accepted certificate gives `ReadBoundsSafe`. -/
 theorem readBoundsSafe_of_check {rodataBytes : ByteArray} {rodataBase : UInt64}
     {cpiTcb : VerifyCpiHandler → Prop} {cert : DataLenBoundsCert} {prog : Program}
-    (hOk : checkDataLenBounds cert prog = true) (hRank : cert.entry.rank ≤ 64)
+    (hOk : checkDataLenBounds cert prog = true) (hRank : cert.entry.rank ≤ 46)
     (hStd : usesIxParam cert = false := by rfl) :
     ReadBoundsSafe rodataBytes rodataBase cpiTcb cert prog := by
   intro s x hExec specs ixLen hv hP hRo hMin hCpi b0 c hB0 hReach st rest hSt
@@ -329,8 +329,9 @@ theorem readBoundsSafe_of_check {rodataBytes : ByteArray} {rodataBase : UInt64}
       hStackHi := by
         rw [hSp]
         have h1 : sbpfInitStackSp.toNat = 0x200001000 := by decide
-        have h2 : ACC_MEM_LO.toNat = 0x400000000 := rfl
-        omega }
+        have h2 := stackCell_toNat
+        omega
+      hStackZero := hC.stackZero }
   rcases hCpi with hNo | hHost
   · exact (checkDataLenBounds_sound_no_cpi hOk hValid hNo hB0 hReach).2 st rest hSt
   · exact (checkDataLenBounds_sound hOk hValid hHost hB0 hReach).2 st rest hSt
@@ -349,7 +350,7 @@ theorem _root_.LeanSVM.Compiler.StrictElfDischargeCursor.FullCursorReplayCertifi
     {dispatch : Ptr → SolanaM Unit} {cert : DataLenBoundsCert}
     (hRef : ChainRefines c.elfBytes c.elfReplay.textChunk.bytes c.optReplay.optProg.rodata
       rodataBase cpiTcb dispatch)
-    (hOk : checkDataLenBounds cert c.optReplay.optProg = true) (hRank : cert.entry.rank ≤ 64)
+    (hOk : checkDataLenBounds cert c.optReplay.optProg = true) (hRank : cert.entry.rank ≤ 46)
     (hStd : usesIxParam cert = false := by rfl) :
     ChainRefinesReadSafe c.elfBytes c.elfReplay.textChunk.bytes c.optReplay.optProg.rodata
       rodataBase cpiTcb dispatch cert c.optReplay.optProg :=

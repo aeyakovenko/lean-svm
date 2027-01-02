@@ -14,8 +14,8 @@
   `nestedCalls` calls helpers two deep.
 
   Two existing examples are pinned too: `DslCertGate.certGatePythV2` (reads account 1 data,
-  writes account 0 data) and `ClockReplay.clockEntrypoint` (refused: it writes a sysvar into a
-  stack buffer, `lean-svm#265`).
+  writes account 0 data) and `ClockReplay.clockEntrypoint` (a helper reads `Clock` into a stack
+  buffer).
 -/
 import Examples.ClockReplay
 import Examples.DslCertGate
@@ -176,10 +176,20 @@ theorem nestedCalls_certified :
       some (8, [("fn_1_", 7), ("fn_1_", 6), ("fn_0_", 7)]) := by
   decide +kernel
 
-/-- A write through a stack buffer is not covered yet (`lean-svm#265`), so the program that reads
-`Clock` into one is refused. -/
-theorem clock_rejected : certifyReadBounds clockProg = none := by
+/-- A helper reads `Clock` into its stack buffer. -/
+theorem clock_certified :
+    (certifyReadBounds clockProg).map (fun c => (c.minSlots, c.entry.rank, usesIxParam c)) =
+      some (0, 8, false) := by
   decide +kernel
+
+theorem clock_read_bounds_safe (rodataBytes : ByteArray) (rodataBase : UInt64)
+    (cpiTcb : VerifyCpiHandler → Prop) (cert : DataLenBoundsCert)
+    (h : certifyReadBounds clockProg = some cert) :
+    ReadBoundsSafe rodataBytes rodataBase cpiTcb cert clockProg := by
+  have hShape := clock_certified
+  rw [h] at hShape
+  simp only [Option.map_some, Option.some.injEq, Prod.mk.injEq] at hShape
+  exact readBoundsSafe_of_check (certifyReadBounds_checks h) (by omega) hShape.2.2
 
 theorem certGatePythV2_read_bounds_safe (rodataBytes : ByteArray) (rodataBase : UInt64)
     (cpiTcb : VerifyCpiHandler → Prop) (cert : DataLenBoundsCert)
