@@ -1201,6 +1201,8 @@ private inductive JoinSlot where
   | reg
   | boolReg
   | joinedStep
+  /-- A step whose success value is `()`. -/
+  | joinedUnit
   /-- Every jump passes `()` (or a `false` that is never anything else): no register. -/
   | unit
   /-- A record: one slot for each field. -/
@@ -1211,7 +1213,7 @@ mutual
 private def JoinSlot.width : JoinSlot → Nat
   | .erased | .unit => 0
   | .reg | .boolReg => 1
-  | .joinedStep => 2
+  | .joinedStep | .joinedUnit => 2
   | .record _ fs => JoinSlot.widths fs
 
 private def JoinSlot.widths : List JoinSlot → Nat
@@ -1243,6 +1245,7 @@ private def slotRep : JoinSlot → VarRep
   | .boolReg => .boolReg 0
   | .reg => .reg 0
   | .joinedStep => .joinedStep 0 0
+  | .joinedUnit => .joinedStruct 0 .unitAny 0
   | .unit => .ctorTag 0 []
   | .record t fs => .ctorTag t (slotReps fs)
 where
@@ -1263,6 +1266,7 @@ private partial def mergeSlot : JoinSlot → JoinSlot → JoinSlot
     .boolReg
   | .unit, .joinedStep => .joinedStep
   | .erased, .erased => .erased
+  | .joinedUnit, _ | _, .joinedUnit => .joinedUnit
   | .joinedStep, _ | _, .joinedStep => .joinedStep
   | .boolReg, _ | _, .boolReg => .boolReg
   | .reg, _ | _, .reg => .reg
@@ -1411,6 +1415,17 @@ private def usesAsSvmStep (v : MonoVar) : Nat → MonoCode → Bool
         dflt.any (usesAsSvmStep v fuel)
   | _ + 1, _ => false
 
+private def okPayloadUnused (v : MonoVar) : Nat → MonoCode → Bool
+  | 0, _ => false
+  | fuel + 1, .letBind _ _ body => okPayloadUnused v fuel body
+  | fuel + 1, .jp _ _ jb body => okPayloadUnused v fuel jb || okPayloadUnused v fuel body
+  | fuel + 1, .cases d alts dflt =>
+    (d == v && match alts.find? (fun a => a.1 == 0) with
+      | some (_, p :: _, okBody) => !usesVar p 512 okBody
+      | _ => false) ||
+    alts.any (fun a => okPayloadUnused v fuel a.2.2) || dflt.any (okPayloadUnused v fuel)
+  | _ + 1, _ => false
+
 private def incomingJoinMask (shapes : Std.HashMap Lean.Name VarRep) (j : MonoVar) (exact : Bool)
     (fuel : Nat) (vars : Std.HashMap MonoVar VarRep) (body : MonoCode) : Option (List JoinSlot) :=
   (inferMasks shapes exact fuel vars body)[j]?
@@ -1455,6 +1470,7 @@ private def joinReps : List JoinSlot → List VReg → Option (List VarRep)
   | .reg :: mask, r :: regs => (joinReps mask regs).map (.reg r :: ·)
   | .boolReg :: mask, r :: regs => (joinReps mask regs).map (.boolReg r :: ·)
   | .joinedStep :: mask, t :: p :: regs => (joinReps mask regs).map (.joinedStep t p :: ·)
+  | .joinedUnit :: mask, t :: p :: regs => (joinReps mask regs).map (.joinedStruct t .unitAny p :: ·)
   | _, _ => none
 
 /-- Handle user-defined function application (`abiCall`, `scalarCall`, recursive loop entry,
@@ -2280,7 +2296,7 @@ def replay (source : MonoProgram) (p : Program) :
               let mut curSt := saved
               let mut flipped : List Nat := []
               let mut bestErr : Option (String × ReplayState) := none
-              for _ in List.range (liveCount + 1) do
+              for _ in List.range (liveCount + 2) do
                 let reps ← requireSome "replay join erased arity" (joinReps curMask blk.params.toList)
                 let attemptSt := {
                   curSt with
@@ -2310,8 +2326,10 @@ def replay (source : MonoProgram) (p : Program) :
                       (failed.failedBoolSlots.filter (·.1 != sid)) curSt.failedBoolSlots
                     jpBlockHints := mergeHints failed.jpBlockHints curSt.jpBlockHints
                   }
-                  if badIdxs.isEmpty then break
-                  let nextMask := flipBoolSlots curMask badIdxs
+                  let unitMask := (ps.zip curMask).map fun (p, s) =>
+                    if s == .joinedStep && okPayloadUnused p 64 jb then .joinedUnit else s
+                  if badIdxs.isEmpty && unitMask == curMask then break
+                  let nextMask := if badIdxs.isEmpty then unitMask else flipBoolSlots curMask badIdxs
                   if nextMask == curMask then break
                   flipped := mergeVars badIdxs flipped
                   curMask := nextMask

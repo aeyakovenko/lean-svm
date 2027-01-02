@@ -582,6 +582,15 @@ def reuseAtom (facts : List RegFact) (m : VarMap) (a : MonoAtom) (rep : VarRep) 
     match a with
     | .var x => m.any (fun p => decide (p.1 = x) && has p.2)
     | _ => false
+  | .joinedStruct tr .unitAny er =>
+    let has (rep : VarRep) := match rep with
+      | .ctorTag 0 [.erased, .erased] | .ctorTag 0 [.unitAny, .erased]
+      | .ctorTag 0 [.ctorTag 0 [], .erased] => decide (.eqImm tr 0 ∈ facts)
+      | .ctorTag 1 [.reg r1, .erased] => r1 == er && isKnownNeZero facts tr
+      | _ => false
+    match a with
+    | .var x => m.any (fun p => decide (p.1 = x) && has p.2)
+    | _ => false
   | _ => false
 
 private theorem bit_of_and_one {w : UInt64} (h : w &&& 1 = w) : w = 0 ∨ w = 1 := by
@@ -834,6 +843,91 @@ theorem reuse_matches {facts m a rep st env}
       · cases hh
     | lit _ => contradiction
     | erased => contradiction
+  next tr okRep er =>
+    cases okRep
+    case reg => simp at h
+    case boolReg => simp at h
+    case joinedStep => simp at h
+    case joinedPair => simp at h
+    case joinedStruct => simp at h
+    case constScalar => simp at h
+    case constNat => simp at h
+    case erased => simp at h
+    case ctorTag => simp at h
+    cases a with
+    | var x =>
+      dsimp only [reuseAtom] at h
+      obtain ⟨p, hp, hh⟩ := List.any_eq_true.mp h
+      obtain ⟨hx, hh⟩ := Bool.and_eq_true_iff.mp hh
+      have hx : p.1 = x := of_decide_eq_true hx
+      obtain ⟨val, hev, hvm⟩ := hv p hp
+      have he : evalAtom env (.var x) = some val := by simpa [evalAtom, hx] using hev
+      refine ⟨val, he, ?_⟩
+      clear h
+      -- the success value `()` in each of its three representations
+      have ok_unit : ∀ r0, p.2 = .ctorTag 0 [r0, .erased] → st.vregs tr = 0 →
+          (∀ v0, r0.Matches st v0 → VarRep.unitAny.Matches st v0) →
+          (VarRep.joinedStruct tr .unitAny er).Matches st val := by
+        intro r0 hrp htr hunit
+        rw [hrp] at hvm
+        cases val with
+        | ctor t' vs =>
+          match vs, hvm with
+          | [v0, v1], hvm =>
+            obtain ⟨rfl, hm0, hm1, _⟩ := hvm
+            cases v1 with
+            | erased =>
+              simp only [VarRep.Matches, htr, ↓reduceIte]
+              exact ⟨v0, rfl, by simpa only [VarRep.Matches] using hunit v0 hm0⟩
+            | _ => simp [VarRep.Matches] at hm1
+          | [], hvm => simp [VarRep.Matches, VarRep.MatchesList] at hvm
+          | [_], hvm => simp [VarRep.Matches, VarRep.MatchesList] at hvm
+          | _ :: _ :: _ :: _, hvm => simp [VarRep.Matches, VarRep.MatchesList] at hvm
+        | _ => simp [VarRep.Matches] at hvm
+      split at hh
+      · rename_i hrp
+        refine ok_unit _ hrp (hf _ (of_decide_eq_true hh)) fun v0 h0 => ?_
+        cases v0
+        all_goals simp only [VarRep.Matches] at h0 ⊢
+        exact Or.inl trivial
+      · rename_i hrp
+        exact ok_unit _ hrp (hf _ (of_decide_eq_true hh)) fun _ h0 => h0
+      · rename_i hrp
+        refine ok_unit _ hrp (hf _ (of_decide_eq_true hh)) fun v0 h0 => ?_
+        cases v0 with
+        | ctor t fs =>
+          simp only [VarRep.Matches] at h0 ⊢
+          obtain ⟨rfl, hfs⟩ := h0
+          cases fs with
+          | nil => exact Or.inr rfl
+          | cons _ _ => simp [VarRep.MatchesList] at hfs
+        | _ => simp [VarRep.Matches] at h0
+      · rename_i r1 hrp
+        rw [hrp] at hvm
+        obtain ⟨hr1, hnz⟩ := Bool.and_eq_true_iff.mp hh
+        have hr1 : r1 = er := eq_of_beq hr1
+        subst hr1
+        have hnz := isKnownNeZero_sound hnz hf
+        cases val with
+        | ctor t' vs =>
+          match vs, hvm with
+          | [v0, v1], hvm =>
+            obtain ⟨rfl, hm0, hm1, _⟩ := hvm
+            cases v1 with
+            | erased =>
+              cases v0 with
+              | scalar w =>
+                simp only [VarRep.Matches] at hm0
+                simp only [VarRep.Matches, hnz, ↓reduceIte, hm0]
+              | _ => simp [VarRep.Matches] at hm0
+            | _ => simp [VarRep.Matches] at hm1
+          | [], hvm => simp [VarRep.Matches, VarRep.MatchesList] at hvm
+          | [_], hvm => simp [VarRep.Matches, VarRep.MatchesList] at hvm
+          | _ :: _ :: _ :: _, hvm => simp [VarRep.Matches, VarRep.MatchesList] at hvm
+        | _ => simp [VarRep.Matches] at hvm
+      · exact Bool.noConfusion hh
+    | lit _ => exact Bool.noConfusion h
+    | erased => exact Bool.noConfusion h
 
 def checkReuseWithFacts (fs : List RegFact) (ctx : LowerCtx) (n : LowerNode) : Bool :=
   n.rule == .val && match n.srcCode, n.succs with
