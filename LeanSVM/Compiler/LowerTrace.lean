@@ -1482,6 +1482,9 @@ private def replayUserApp (source : MonoProgram) (p : Program)
     (code : MonoCode) (dst : MonoVar) (fn : Lean.Name) (args : List MonoAtom) (body : MonoCode)
     (loc : IRLoc) (vars : VarMap) (jpMap : List (MonoVar × Nat)) (kont : KontMode)
     (depth : Option Nat) (reserved : Nat) (reuse : Option Nat) (decl : MonoDecl) : ReplayM Nat := do
+  if args.length < decl.params.length then
+    throw s!"{fn} is used as a closure, which certification does not model. Usual cause: both sides of \
+      a branch start with the same step, and Lean shares it as a closure. Put that step before the branch."
   if decl.params.length != args.length then throw "replay inline arity"
   let blk ← blockAtM p loc
   let ctx ← context source p
