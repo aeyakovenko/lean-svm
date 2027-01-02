@@ -167,7 +167,7 @@ private theorem transfer_answered (R : Ready b s) (full : b.nonDup j = true)
     (policy : CpiPolicyNested pid s.cpiHandler) (opcode : s.readU32 (s.stackSp + 184) = 2)
     (value : s.readU64 (s.stackSp + 184 + 4) = amount)
     (wallet : s.readU64 (b.slotPtr i.val + ABI.accDataLenOffset) = 0)
-    (empty : s.readU64 (b.slotPtr k.val + ABI.accDataLenOffset) = 0)
+    (small : (s.readU64 (b.slotPtr k.val + ABI.accDataLenOffset)).toNat ≤ 10485760)
     (owner : accOwner s (b.slotPtr i.val) = systemProgId)
     (enough : amount.toNat ≤ (s.readU64 (b.slotPtr i.val + ABI.accLamportsOffset)).toNat)
     (fits : (s.readU64 (b.slotPtr k.val + ABI.accLamportsOffset)).toNat + amount.toNat < 2 ^ 64) {u : SvmState}
@@ -345,10 +345,11 @@ private theorem transfer_answered (R : Ready b s) (full : b.nonDup j = true)
         (memReadU64 (memWriteU64 (memWriteU64 u.mem
         (b.slotPtr i.val + ABI.accLamportsOffset) _) (b.slotPtr k.val + ABI.accLamportsOffset) _)
         (s.stackSp + 72 + 56 + 16)).toNat ≤ MAX_PERMITTED_DATA_INCREASE.toNat)
-    have now : memReadU64 u.mem (s.stackSp + 72 + 56 + 16) = 0 := len2.trans empty
+    have now : memReadU64 u.mem (s.stackSp + 72 + 56 + 16) = s.readU64 (b.slotPtr k.val + ABI.accDataLenOffset) := len2
     rw [step, outside _ _ _ (by omega) (by omega) (by omega), outside _ _ _ (by omega) (by omega) (by omega), now,
-      read _ (by omega) (by omega), empty]
-    exact ⟨rfl, by decide, rfl, Nat.zero_le _, by decide, .inr (Nat.zero_le _)⟩
+      read _ (by omega) (by omega)]
+    have le : s.readU64 (b.slotPtr k.val + ABI.accDataLenOffset) ≤ 10485760 := UInt64.le_iff_toNat_le.mpr small
+    exact ⟨rfl, le, rfl, Nat.le_add_right _ _, le, .inl (UInt64.le_refl _)⟩
 
 /-- The call itself, from the state `s` after the instruction data was written at 184 bytes above the stack pointer. -/
 private theorem transfer_called (R : Ready b s) (full : b.nonDup j = true)
@@ -358,7 +359,7 @@ private theorem transfer_called (R : Ready b s) (full : b.nonDup j = true)
     (policy : CpiPolicyNested pid s.cpiHandler) (opcode : s.readU32 (s.stackSp + 184) = 2)
     (value : s.readU64 (s.stackSp + 184 + 4) = amount)
     (wallet : s.readU64 (b.slotPtr i.val + ABI.accDataLenOffset) = 0)
-    (empty : s.readU64 (b.slotPtr k.val + ABI.accDataLenOffset) = 0)
+    (small : (s.readU64 (b.slotPtr k.val + ABI.accDataLenOffset)).toNat ≤ 10485760)
     (owner : accOwner s (b.slotPtr i.val) = systemProgId)
     (enough : amount.toNat ≤ (s.readU64 (b.slotPtr i.val + ABI.accLamportsOffset)).toNat)
     (fits : (s.readU64 (b.slotPtr k.val + ABI.accLamportsOffset)).toNat + amount.toNat < 2 ^ 64)
@@ -387,16 +388,16 @@ private theorem transfer_called (R : Ready b s) (full : b.nonDup j = true)
       · exact .inl (P.sign rfl)
       · obtain rfl := List.mem_singleton.mp h
         exact absurd rfl signs)
-    (fun u _ wire valid _ => transfer_answered R full system P T differ fit policy opcode value wallet empty owner enough
+    (fun u _ wire valid _ => transfer_answered R full system P T differ fit policy opcode value wallet small owner enough
       fits wire valid)
 
 /-- **The transfer succeeds** when the payer signed, is a wallet (an account of the System program without data) and
-holds the amount. The target may be any other writable account; here it has no data. -/
+holds the amount. The target may be any other writable account with at most 10 MiB of data. -/
 theorem transfer_works (R : Ready b s) (full : b.nonDup j = true) (system : accKey s (b.slotPtr j.val) = systemProgId)
     (P : Granted b i true true) (T : Granted b k true false) (differ : b.key i ≠ b.key k) {amount : UInt64}
     (low : 200 < s.stackSp.toNat) (policy : CpiPolicyNested pid s.cpiHandler)
     (wallet : s.readU64 (b.slotPtr i.val + ABI.accDataLenOffset) = 0)
-    (empty : s.readU64 (b.slotPtr k.val + ABI.accDataLenOffset) = 0)
+    (small : (s.readU64 (b.slotPtr k.val + ABI.accDataLenOffset)).toNat ≤ 10485760)
     (owner : accOwner s (b.slotPtr i.val) = systemProgId)
     (enough : amount.toNat ≤ (s.readU64 (b.slotPtr i.val + ABI.accLamportsOffset)).toNat)
     (fits : (s.readU64 (b.slotPtr k.val + ABI.accLamportsOffset)).toNat + amount.toNat < 2 ^ 64)
@@ -469,7 +470,9 @@ theorem transfer_works (R : Ready b s) (full : b.nonDup j = true) (system : accK
   have read (p : Ptr) (h1 : s.stackSp.toNat ≤ p.toNat) (h2 : p.toNat + 8 ≤ 2 ^ 64) : d.readU64 p = s.readU64 p :=
     readU64_eq_of_memEqRange (by omega) fun x hx => above x (Nat.le_trans h1 hx.1)
   have zeroP : d.readU64 (b.slotPtr i.val + ABI.accDataLenOffset) = 0 := (read _ (by omega) (by omega)).trans wallet
-  have zeroT : d.readU64 (b.slotPtr k.val + ABI.accDataLenOffset) = 0 := (read _ (by omega) (by omega)).trans empty
+  have sizeT : (d.readU64 (b.slotPtr k.val + ABI.accDataLenOffset)).toNat ≤ 10485760 := by
+    rw [read _ (by omega) (by omega)]
+    exact small
   have ownerNow : accOwner d (b.slotPtr i.val) = systemProgId :=
     Eq.trans (readPubkey_eq_of_memEqRange (by omega) fun x hx => above x (by
       have := hx.1
@@ -484,7 +487,7 @@ theorem transfer_works (R : Ready b s) (full : b.nonDup j = true) (system : accK
       rw [sp]
       exact opcode) (by
       rw [sp]
-      exact value) zeroP zeroT ownerNow (by
+      exact value) zeroP sizeT ownerNow (by
       rw [read _ (by omega) (by omega)]
       exact enough) (by
       rw [read _ (by omega) (by omega)]
