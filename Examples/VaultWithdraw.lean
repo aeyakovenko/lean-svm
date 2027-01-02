@@ -41,7 +41,7 @@ def authority : PdaCheck (Fin Withdraw.count) where
   account := Withdraw.authority
 
 /-- Core's instruction 1: pay `owed` to `payee`, signed by the authority. The markets go with it.
-768 bytes of reserve would hold the call, but the compiler does not certify that (lean-svm#221). -/
+760 bytes of reserve would hold the call. -/
 def payOut : BoundCpiSpecExt (Fin Withdraw.count) UInt64 Unit :=
   { BoundCpiSpecExt.unsigned (.const coreProgram) Withdraw.core 1376 16
       (fun owed _ _ => IxBytes.u8 1 (IxBytes.u64 owed IxBytes.nil))

@@ -458,6 +458,19 @@ theorem spillNumAccsSub_bound (numAccs w : UInt64) (k minAccounts : Nat) (l h : 
   rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), hk] at lo
   omega
 
+/-- Once `k` accounts are known to exist, the difference is at least the known number minus `k`. So an interval that
+    ends below that describes no run, and `spillRefine` may drop the state. -/
+theorem spillNumAccsSub_atLeast (numAccs w : UInt64) (k minAccounts : Nat) (l h : Int)
+    (model : SpillVal.HoldsNumAccsSub numAccs k l h w)
+    (known : k ≤ minAccounts) (le : minAccounts ≤ numAccs.toNat) :
+    ((minAccounts - k : Nat) : Int) ≤ (w.toNat : Int) ∧ ((minAccounts - k : Nat) : Int) ≤ h := by
+  obtain ⟨rfl, _, hi⟩ := model
+  have size := numAccs.toNat_lt
+  have hk : (UInt64.ofNat k).toNat = k := by
+    rw [UInt64.toNat_ofNat']; exact Nat.mod_eq_of_lt (by omega)
+  rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), hk] at hi ⊢
+  omega
+
 /-- Empty writes are disjoint even when the destination is an arbitrary word. -/
 theorem emptyRegion_disjoint (sp frameLo : Int) (w : UInt64) :
     spillRegionDisjointFromSpills sp frameLo w 0 := by

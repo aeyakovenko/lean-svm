@@ -48,6 +48,28 @@ def entry (input : Ptr) : SolanaM Unit :=
     IO.println s!"[STRICT-CERT OK] passed + signed + close: insns={res.insnCount} stack={res.stackBytes}"
   | .error err => throwError "does not certify: {err}"
 
+/-! ### The reserve that a call needs, and no more (lean-svm#221) -/
+
+/-- `forward` for at most 8 further accounts. 40 + 72 * (2 + 8) = 760 bytes hold the call. -/
+def forward8 (reserve : UInt64) : BoundCpiSpecExt (Fin 4) UInt64 Unit :=
+  { forward with passed := some 8, reserve := reserve }
+
+def entry760 (input : Ptr) : SolanaM Unit :=
+  unroll_entry (Handler.signedClosesEntry authority.gate record 0 2 (forward8 760) (input := input))
+
+/-- One word too few. -/
+def entry752 (input : Ptr) : SolanaM Unit :=
+  unroll_entry (Handler.signedClosesEntry authority.gate record 0 2 (forward8 752) (input := input))
+
+#eval show Lean.Elab.Command.CommandElabM Unit from do
+  match LeanSVM.Compiler.compileEntrypointCertifiedStrict (← Lean.getEnv) ``entry760 with
+  | .ok res => if !res.lowerValid || res.heapBytes != 0 then throwError "{res.lowerValid} {res.heapBytes}"
+  | .error err => throwError "a reserve of 760 bytes must certify: {err}"
+  match LeanSVM.Compiler.compileEntrypointCertifiedStrict (← Lean.getEnv) ``entry752 with
+  | .ok _ => throwError "a reserve of 752 bytes must be refused"
+  | .error err =>
+    unless (err.splitOn "752-byte buffer").length > 1 do throwError "the message must name the buffer: {err}"
+
 /-! ### A maximum above 16 -/
 
 /-- A declaration that asks for more than `maxPassed`. Such a call still refuses 17 accounts. -/

@@ -297,6 +297,10 @@ private def spillRefine (s : SpillState) (r : VReg) (op : CmpOp) (v : SpillVal) 
   if let .numAccs .. := s.get r then
     return { (s.put r (.numAccs lo.toNat hi.toNat)) with minAccounts := max s.minAccounts lo.toNat }
   if let .numAccsSub k .. := s.get r then
+    -- The word is at least `minAccounts - k` (`spillNumAccsSub_atLeast`). Without this, states with more accounts than
+    -- a check of the word allows go on, and a loop after the check loses the word's upper bound (lean-svm#221).
+    let lo := if k ≤ s.minAccounts then max lo (s.minAccounts - k : Nat) else lo
+    if hi < lo then return { s with reachable := false }
     let n := if k ≤ s.minAccounts then k + lo.toNat else 0
     return { (s.put r (.numAccsSub k lo hi)) with minAccounts := max s.minAccounts n }
   if let .header k len .. := s.get r then
