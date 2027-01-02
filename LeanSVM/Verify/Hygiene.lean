@@ -3,8 +3,8 @@
   Generic Lean 4 `MetaM` Statement-Hygiene, Axiom, & Witness-Structure Linkage Checker:
     1. `auditNamespace`: scans every theorem in a target namespace prefix and flags any
        existential binder `∃ x : T, body` where `x` is unused or lacks a binding constraint
-       (walking `∧`/`∨`/`↔`/Prop-`=`/Prop-`HEq`/`ite`/`dite`/`¬`, and through every equation of a
-       structurally recursive predicate), any vacuous statement (a `False`
+       (walking `∧`/`∨`/`↔`/Prop-`=`/Prop-`HEq`/`ite`/`dite`/`¬`, through every equation of a
+       structurally recursive predicate, and under bounded quantifiers), any vacuous statement (a `False`
        or closed refutable antecedent, a `True` conclusion, or a conclusion repeating one of its
        own hypotheses, `P → P`), and any proof existential `∃ h : P, Q` whose closed domain and
        body are both trivially true (`False`/`True` are also recognized behind transparent
@@ -298,11 +298,50 @@ private partial def withParts {α : Type} (e : Expr) (k : Array FVarId → Array
 private def isStructural (env : Environment) (name : Name) : Bool :=
   (Lean.Elab.Structural.eqnInfoExt.find? env name).isSome
 
-/-- In `seen`: recursive predicates constrain nothing. -/
+/-- In `seen`: recursive predicates and bounded-quantifier implications constrain nothing. -/
 private def withoutRecursion : Name := .anonymous
 
-/-- The check runs inside the equations of a recursive predicate: `seen` has a key of `recursionConstrains`. -/
+/-- In `seen`: the check runs under a bounded universal quantifier (`∀ j < n, …`), so `loose` witnesses matter. -/
+private def inBounded : Name := .num .anonymous 0
+
+/-- The check runs inside the equations of a recursive predicate or under a bounded quantifier. -/
 private def inRecursion (seen : Std.HashSet Name) : Bool := seen.any (· matches .num ..)
+
+/-- `e` bounds the quantified variable `idx` by inequality or membership, without mentioning `fv` or `loose`. -/
+private partial def isBoundOn (idx fv : FVarId) (loose : Array FVarId) (e : Expr) : Bool :=
+  if containsFVar fv e || loose.any (containsFVar · e) then false
+  else
+    let e := e.headBeta.consumeMData
+    if e.isAppOfArity ``And 2 then
+      let args := e.getAppArgs
+      isBoundOn idx fv loose args[0]! && isBoundOn idx fv loose args[1]!
+    else if e.isAppOfArity ``LT.lt 4 || e.isAppOfArity ``LE.le 4 ||
+        e.isAppOfArity ``GT.gt 4 || e.isAppOfArity ``GE.ge 4 then
+      let args := e.getAppArgs
+      let lhs := args[2]!
+      let rhs := args[3]!
+      (containsFVar idx lhs && !containsFVar idx rhs) || (containsFVar idx rhs && !containsFVar idx lhs)
+    else if e.isAppOfArity ``Membership.mem 5 then
+      let args := e.getAppArgs
+      containsFVar idx args[4]! && !containsFVar idx args[3]!
+    else false
+
+/-- Peel one or more non-dependent bounding premises `b₁ → … → bₖ → concl` on `idx`. -/
+private partial def peelBounds (idx fv : FVarId) (loose : Array FVarId) (e : Expr) :
+    MetaM (Option (Expr × Expr)) := do
+  let rec go (cur : Expr) (acc : Option Expr) : MetaM (Option (Expr × Expr)) := do
+    let cur := cur.headBeta
+    match cur with
+    | .forallE _ bnd rest _ =>
+      if !rest.hasLooseBVar 0 && (← isProp bnd) && isBoundOn idx fv loose bnd then
+        let nextAcc := match acc with
+          | none => bnd
+          | some prev => mkApp2 (.const ``And []) prev bnd
+        go rest (some nextAcc)
+      else
+        return acc.map (·, cur)
+    | _ => return acc.map (·, cur)
+  go e none
 
 mutual
 
@@ -316,7 +355,7 @@ private partial def looseWitnesses (fv : FVarId) (witnesses : Array FVarId) (par
     for w in left do
       let others := (left.filter (· != w)).push fv ++ loose
       let usable := parts.filter fun part => !others.any (containsFVar · part)
-      if ← usable.anyM (hasBindingConstraint w · fuel seen #[]) then left := left.filter (· != w)
+      if ← usable.anyM (hasBindingConstraint w · fuel seen #[] #[]) then left := left.filter (· != w)
   return left
 
 /-- Argument `i` of the structurally recursive predicate `name` is constrained by every equation of the predicate
@@ -347,7 +386,7 @@ private partial def recursionConstrains (name : Name) (i : Nat) (loosePos : Arra
       let others := args.eraseIdx! i
       for v in vars do
         if !others.any (containsFVar v) then
-          if ← hasBindingConstraint v rhs (fuel - 1) (seen.insert key) loose then return some true
+          if ← hasBindingConstraint v rhs (fuel - 1) (seen.insert key) loose #[] then return some true
       return some (← otherPatternRefuted lhs i loosePos)
     match verdict with
     | some false => return false
@@ -356,43 +395,45 @@ private partial def recursionConstrains (name : Name) (i : Nat) (loosePos : Arra
   return live
 
 /-- A positive relation must constrain the witness on every disjunctive path. A relation with a `loose` witness
-    constrains nothing (`looseWitnesses`). Only recursive predicates need this: elsewhere `trivialInWitness` sees that
-    `∃ s, v = s` holds for every `v`. -/
+    constrains nothing (`looseWitnesses`). Recursive predicates and bounded quantifiers need this: elsewhere
+    `trivialInWitness` sees that `∃ s, v = s` holds for every `v`. Every peeled bounded-quantifier variable in
+    `idxs` must participate in the constraining atom so a dummy bound (`∀ _ < n, v = 5`) cannot hide an implication. -/
 private partial def hasBindingConstraint (fv : FVarId) (e : Expr)
-    (fuel : Nat) (seen : Std.HashSet Name) (loose : Array FVarId) : MetaM Bool := do
+    (fuel : Nat) (seen : Std.HashSet Name) (loose : Array FVarId) (idxs : Array FVarId) : MetaM Bool := do
   let e := e.headBeta
   let free := !(inRecursion seen && loose.any (containsFVar · e))
+  let usesIdxs := idxs.all (containsFVar · e)
   match e with
   | .app (.app (.const ``And _) p) q =>
-    if ← hasBindingConstraint fv p fuel seen loose then return true
-    hasBindingConstraint fv q fuel seen loose
+    if ← hasBindingConstraint fv p fuel seen loose idxs then return true
+    hasBindingConstraint fv q fuel seen loose idxs
   | .app (.app (.const ``Or _) p) q =>
-    if !(← hasBindingConstraint fv p fuel seen loose) then return false
-    hasBindingConstraint fv q fuel seen loose
+    if !(← hasBindingConstraint fv p fuel seen loose idxs) then return false
+    hasBindingConstraint fv q fuel seen loose idxs
   | .app (.app (.app (.app (.app (.const ``ite _) _) _) _) t) f =>
-    if !(← hasBindingConstraint fv t fuel seen loose) then return false
-    hasBindingConstraint fv f fuel seen loose
+    if !(← hasBindingConstraint fv t fuel seen loose idxs) then return false
+    hasBindingConstraint fv f fuel seen loose idxs
   | .app (.app (.app (.app (.app (.const ``dite _) _) c) _) t) f =>
-    let okT ← withLocalDeclD `hc c fun h => hasBindingConstraint fv (t.beta #[h]) fuel seen loose
+    let okT ← withLocalDeclD `hc c fun h => hasBindingConstraint fv (t.beta #[h]) fuel seen loose idxs
     if !okT then return false
     withLocalDeclD `hnc (mkApp (.const ``Not []) c) fun h =>
-      hasBindingConstraint fv (f.beta #[h]) fuel seen loose
+      hasBindingConstraint fv (f.beta #[h]) fuel seen loose idxs
   | .app (.app (.app (.const ``Eq _) _) lhs) rhs =>
     if isNegBool lhs && rhs.isConstOf ``Bool.true then return false
     if isNegBool rhs && lhs.isConstOf ``Bool.true then return false
-    return free && relates fv lhs rhs && !(← trivialInWitness fv e)
+    return free && usesIdxs && relates fv lhs rhs && !(← trivialInWitness fv e)
   | .app (.app (.app (.app (.const ``HEq _) _) lhs) _) rhs =>
-    return free && relates fv lhs rhs && !(← trivialInWitness fv e)
+    return free && usesIdxs && relates fv lhs rhs && !(← trivialInWitness fv e)
   | .app (.app (.app (.app (.app (.const ``Membership.mem _) _) _) _) collection) member =>
-    return free && relates fv collection member && !(← trivialInWitness fv e)
+    return free && usesIdxs && relates fv collection member && !(← trivialInWitness fv e)
   | .app (.app (.const ``Iff _) lhs) rhs =>
     -- A proposition witness can itself be defined by an equivalence.
-    return free && lhs != rhs && (lhs == .fvar fv || rhs == .fvar fv)
+    return free && usesIdxs && lhs != rhs && (lhs == .fvar fv || rhs == .fvar fv)
   | .app (.app (.app (.app (.const ``LE.le _) _) _) lhs) rhs
   | .app (.app (.app (.app (.const ``LT.lt _) _) _) lhs) rhs
   | .app (.app (.app (.app (.const ``GE.ge _) _) _) lhs) rhs
   | .app (.app (.app (.app (.const ``GT.gt _) _) _) lhs) rhs =>
-    return free && relates fv lhs rhs &&
+    return free && usesIdxs && relates fv lhs rhs &&
       (if containsFVar fv lhs then !lhs.isFVar || containsFVar fv rhs else !rhs.isFVar) &&
       !(← trivialInWitness fv e)
   | .app (.const ``Not _) _ | .app (.app (.app (.const ``Ne _) _) _) _ => return false
@@ -401,27 +442,35 @@ private partial def hasBindingConstraint (fv : FVarId) (e : Expr)
     if dom.isAppOfArity ``Membership.mem 5 then
       let args := dom.getAppArgs
       if containsFVar fv args[3]! && (body.find? (· == args[4]!)).isSome then
-        return free && !(← trivialInWitness fv e)
+        return free && usesIdxs && !(← trivialInWitness fv e)
     -- Implication `P → Q` (non-dependent Prop premise): the witness may be vacuously chosen to
     -- falsify `P`, so occurrences inside either side never count as constraining it.
     if !body.hasLooseBVar 0 && (← isProp dom) then return false
-    withLocalDecl n bi dom fun x => hasBindingConstraint fv (body.instantiate1 x) fuel seen loose
+    withLocalDecl n bi dom fun x => do
+      let inst := body.instantiate1 x
+      if !(← isProp dom) && !seen.contains withoutRecursion then
+        if let some (bnd, concl) ← peelBounds x.fvarId! fv loose inst then
+          let emptyRange ← autoCloses (← mkForallFVars #[x] (mkApp (.const ``Not []) bnd))
+          if !emptyRange then
+            return ← hasBindingConstraint fv concl fuel (seen.insert inBounded) loose (idxs.push x.fvarId!)
+          return false
+      hasBindingConstraint fv inst fuel seen loose idxs
   | .app (.app (.const ``Exists _) dom) p =>
     let plain (seen : Std.HashSet Name) := withLocalDeclD `witness dom fun x =>
-      hasBindingConstraint fv (p.beta #[x]) fuel seen loose
+      hasBindingConstraint fv (p.beta #[x]) fuel seen loose idxs
     if seen.contains withoutRecursion then return ← plain seen
-    -- First without any recursive predicate. Only if that finds nothing, `looseWitnesses` matters.
+    -- First without any recursive predicate or bounded quantifier. Only if that finds nothing, `looseWitnesses` matters.
     if !inRecursion seen then
       if ← plain (seen.insert withoutRecursion) then return true
     withParts e fun witnesses parts => do
       let loose := loose ++ (← looseWitnesses fv witnesses parts fuel seen loose)
-      parts.anyM (hasBindingConstraint fv · fuel seen loose)
-  | .letE _ _ val body _ => hasBindingConstraint fv (body.instantiate1 val) fuel seen loose
-  | .mdata _ body => hasBindingConstraint fv body fuel seen loose
+      parts.anyM (hasBindingConstraint fv · fuel seen loose idxs)
+  | .letE _ _ val body _ => hasBindingConstraint fv (body.instantiate1 val) fuel seen loose idxs
+  | .mdata _ body => hasBindingConstraint fv body fuel seen loose idxs
   | _ =>
     if let .const name _ := e.getAppFn then
       if isStructural (← getEnv) name && (← isProp e) then
-        if seen.contains withoutRecursion then return false
+        if seen.contains withoutRecursion || !usesIdxs then return false
         -- The witness itself must be the argument, and nowhere else in the call: `P x x` can hold for every `x`.
         let args := e.getAppArgs
         let some i := args.findIdx? (·.consumeMData == .fvar fv) | return false
@@ -429,9 +478,9 @@ private partial def hasBindingConstraint (fv : FVarId) (e : Expr)
         let loosePos := (Array.range args.size).filter fun j => loose.any (containsFVar · args[j]!)
         return ← recursionConstrains name i loosePos fuel seen
     if let some (body, seen) ← unfoldProp? e fuel seen then
-      return ← hasBindingConstraint fv body (fuel - 1) seen loose
+      return ← hasBindingConstraint fv body (fuel - 1) seen loose idxs
     if !e.getAppArgs.any (containsFVar fv) then return false
-    if !free then return false
+    if !free || !usesIdxs then return false
     match e.getAppFn with
     | .fvar _ => isProp e
     | .const name _ =>
@@ -498,7 +547,7 @@ private partial def scanExpr (thmName : Name) (e : Expr) (fuel : Nat := 8)
         warns := warns.push s!"{thmName}: UNUSED existential binder `{n}`"
       else
         -- Two separate checks: a `reviewed` name drops the first, never the second.
-        if !(← hasBindingConstraint fv instBody 8 {} #[]) then
+        if !(← hasBindingConstraint fv instBody 8 {} #[] #[]) then
           warns := warns.push s!"{thmName}: {unconstrainedRule} `{n}` (no binding relation)"
         if ← trivialInWitness fv instBody then
           warns := warns.push s!"{thmName}: TAUTOLOGICAL existential binder `{n}` (body holds for all values)"
@@ -671,8 +720,8 @@ def auditCurrentModule (nsPrefix : String) (allowEmpty : Bool := false) : MetaM 
     Throws an error if any violation is found.
 
     `reviewed` lists theorems (by user name) that a person has checked: their witnesses are constrained, in a way
-    the unconstrained-existential rule cannot see (for example only through a recursive definition, or under
-    `∀ j < n`). That one rule is skipped for them; axioms and all other rules still apply. A listed name without
+    the unconstrained-existential rule cannot see (for example through well-founded recursion or a general
+    implication). That one rule is skipped for them; axioms and all other rules still apply. A listed name without
     such a finding is an error, so the list cannot go stale. Say at the call why each witness is constrained. -/
 def auditNamespace (nsPrefix : String) (allowEmpty : Bool := false) (reviewed : List Name := []) : MetaM Unit :=
   auditNamespaces [nsPrefix] allowEmpty reviewed
@@ -1107,6 +1156,47 @@ set_option hygiene false in
     expectUnconstrained "a copy of a second witness" (← `(∀ xs : List Nat, ∃ v s, HygCopy xs s v))
     expectUnconstrained "a second list follows it" (← `(∃ v ys, HygSameLength v ys))
     expectUnconstrained "trivial base" (← `(∀ xs : List Nat, ∃ v, HygTrivialBase xs v))
+
+-- Bounded universal quantifiers (lean-svm#223): accepted when a non-empty bound does not mention the witness and the
+-- conclusion constrains the witness using the bound variable; rejected when the range is empty, the bound mentions a
+-- loose witness, or the bound variable does not participate in constraining the witness.
+set_option hygiene false in
+#eval show CommandElabM Unit from withoutModifyingEnv do
+  elabCommand (← `(command| def HygSlotTaken (cnt : Nat) (slot : Nat → Nat) (i : Nat) : Nat :=
+    (((List.range cnt).filter (slot · = i)).map (· + 1)).sum))
+  elabCommand (← `(command| def HygAttributes (cnt : Nat) (cap : Nat → Nat) (slot : Nat → Nat) : Prop :=
+    (∀ j < cnt, slot j < 8 ∧ cap (slot j) ≠ 0) ∧
+    ∀ i < 8, HygSlotTaken cnt slot i ≤ cap i))
+  liftTermElabM do
+    expectAccepted "list indexed under ∀ j < n"
+      (← `(∀ n : Nat, ∃ f : List Nat, ∀ j < n, f[j]? = some j))
+    expectAccepted "function witness under ∀ j < count (Attributes shape)"
+      (← `(∀ (cnt : Nat) (cap : Nat → Nat), ∃ slot : Nat → Nat, HygAttributes cnt cap slot))
+    expectAccepted "chained two-sided bounds a ≤ j → j < b"
+      (← `(∀ a b : Nat, ∃ f : Nat → Nat, ∀ j : Nat, a ≤ j → j < b → f j = j + 1))
+    expectAccepted "nested 2D bounded quantifiers"
+      (← `(∀ m n : Nat, ∃ g : Nat → Nat → Nat, ∀ i < m, ∀ j < n, g i j = i + j))
+    expectAccepted "function witness over list membership"
+      (← `(∀ xs : List Nat, ∃ f : Nat → Nat, ∀ x ∈ xs, f x = x + 1))
+    -- Alarms stay when the bound is empty, controlled by a loose witness, or unused in the binding atom
+    expectRejected "empty range ∀ j < 0"
+      (← `(∃ v : List Nat, ∀ j < 0, v[j]? = some j))
+    expectRejected "contradictory chained range 5 ≤ j → j < 3"
+      (← `(∃ v : Nat → Nat, ∀ j : Nat, 5 ≤ j → j < 3 → v j = j))
+    expectRejected "empty list membership ∀ x ∈ []"
+      (← `(∃ v : Nat → Nat, ∀ x ∈ ([] : List Nat), v x = x))
+    expectUnconstrained "dummy bound variable unused in atom"
+      (← `(∀ n : Nat, ∃ v : Nat, ∀ _j < n, v = 5))
+    expectUnconstrained "bound variable only in separate decoy conjunct"
+      (← `(∀ n : Nat, ∃ v : Nat, ∀ j < n, j < n + 1 ∧ v = 5))
+    expectUnconstrained "bound upper limit is itself an unconstrained existential"
+      (← `(∃ (v : List Nat) (n : Nat), ∀ j < n, v[j]? = some j))
+    expectUnconstrained "bound mentions the witness itself"
+      (← `(∃ v : Nat, ∀ j < v, v = j))
+    expectUnconstrained "inner loose existential inside bounded quantifier"
+      (← `(∀ n : Nat, ∃ v : Nat → Nat, ∀ j < n, ∃ s : Nat, v j = s))
+    expectUnconstrained "tautological body inside bounded quantifier"
+      (← `(∀ n : Nat, ∃ v : Nat → Nat, ∀ j < n, 0 ≤ v j))
 
 #eval show CommandElabM Unit from liftTermElabM do
   let r ← try
