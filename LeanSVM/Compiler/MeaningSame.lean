@@ -640,6 +640,73 @@ def closeAsLearned (g : MVarId) : SameM Bool := g.withContext do
   g.assign (← mkFalseElim (← g.getType) wrong)
   return true
 
+/-- The word and the number of an equation `word = number`. -/
+def wordIsNumber? (t : Expr) : Option (FVarId × Expr) := do
+  let some (_, .fvar x, k) := t.eq? | none
+  guard (k.isAppOf ``OfNat.ofNat)
+  some (x, k)
+
+/-- Closes `g` if one of the hypotheses is the opposite of another once the words that a hypothesis sets to a number are
+that number: the path cannot happen, and nothing on it has to be proved. With `new`, the hypothesis that has just come
+in, only the pairs that it can have made are looked at: those of the hypotheses that mention its word where it says that
+a word is a number, and else its own. -/
+def closeByNumbers (g : MVarId) (new : Option FVarId := none) : SameM Bool := g.withContext do
+  let mut numbers : Std.HashMap FVarId (Expr × Expr) := {}
+  let mut hyps : Array (Expr × Expr) := #[]
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let t ← instantiateMVars d.type
+    hyps := hyps.push (t, d.toExpr)
+    if let some (x, k) := wordIsNumber? t then numbers := numbers.insert x (k, d.toExpr)
+  if numbers.isEmpty then return false
+  let written (e : Expr) : Expr :=
+    if e.hasAnyFVar numbers.contains then
+      e.replace fun s => match s with
+        | .fvar x => numbers[x]?.map (·.1)
+        | _ => none
+    else e
+  let opposite (t : Expr) : Expr := t.not?.getD (mkNot t)
+  -- What a hypothesis would have to say, with that hypothesis.
+  let mut wanted : Std.HashMap Expr (Expr × Expr) := {}
+  match new with
+  | none =>
+    for (t, h) in hyps do
+      if t.not?.isSome then wanted := wanted.insert (opposite (written t)) (t, h)
+  | some new =>
+    let t ← instantiateMVars (← new.getType)
+    match wordIsNumber? t with
+    | some (x, _) =>
+      for (t, h) in hyps do
+        if h.fvarId! != new && t.containsFVar x then wanted := wanted.insert (opposite (written t)) (t, h)
+    | none => wanted := wanted.insert (opposite (written t)) (t, .fvar new)
+  if wanted.isEmpty then return false
+  -- `c = written c`, one word after the other.
+  let rewritten (c : Expr) : MetaM Expr := do
+    let mut now := c
+    let mut proof ← mkEqRefl c
+    for x in (collectFVars {} c).fvarIds do
+      let some (k, h) := numbers[x]? | continue
+      let motive := mkLambda `y .default (← x.getType) (now.abstract #[.fvar x])
+      proof ← mkEqTrans proof (← mkCongrArg motive h)
+      now := motive.bindingBody!.instantiate1 k
+    return proof
+  for (t, h) in hyps do
+    let some (t', h') := wanted[written t]? | continue
+    -- The one of the two that says `not q`, and the one that says `q` in other words.
+    let found : Option (Expr × Expr × Expr × Expr) :=
+      match t.not?, t'.not? with
+      | some q, _ => if written q == written t' then some (h, q, h', t') else
+          t'.not?.bind fun q' => if written q' == written t then some (h', q', h, t) else none
+      | none, some q' => if written q' == written t then some (h', q', h, t) else none
+      | none, none => none
+    let some (no, denied, yes, yesType) := found | continue
+    let here ← mkEqMP (← rewritten yesType) yes
+    let wrong := mkApp no (← mkEqMPR (← rewritten denied) here)
+    learn wrong
+    g.assign (← mkFalseElim (← g.getType) wrong)
+    return true
+  return false
+
 /-- What is left of the limit that holds here, if there is one. -/
 def heartbeatsLeft : SameM (Option Nat) := do
   let c ← readThe Core.Context
@@ -2830,7 +2897,8 @@ partial def same (g : MVarId) (asWritten := false) : SameM Unit := g.withContext
       let r' ← settle known r
       let m ← mkFreshExprSyntheticOpaqueMVar (← mkEq l r)
       -- Every split has to take an `if` away.
-      if l'.expr == l && r'.expr == r then closeOrFail m.mvarId! else same (← change m.mvarId! l' r')
+      unless ← closeByNumbers m.mvarId! h.fvarId! do
+        if l'.expr == l && r'.expr == r then closeOrFail m.mvarId! else same (← change m.mvarId! l' r')
       mkLambdaFVars #[h] m
     let h1 ← branch true
     let h0 ← branch false
@@ -3205,7 +3273,8 @@ partial def decideBy (c inst : Expr) (g : MVarId) : SameM Unit := g.withContext 
     withLocalDeclD `hc (if positive then c else mkNot c) fun h => do
       let facts := #[← factOf c h positive]
       let m ← mkFreshExprSyntheticOpaqueMVar (← mkEq l r)
-      walk (← change m.mvarId! (← takeBranches facts l) (← takeFirst facts r))
+      unless ← closeByNumbers m.mvarId! h.fvarId! do
+        walk (← change m.mvarId! (← takeBranches facts l) (← takeFirst facts r))
       mkLambdaFVars #[h] m
   let h1 ← branch true
   let h0 ← branch false
@@ -6028,6 +6097,7 @@ elab_rules : tactic
           modifyThe Meta.State fun s => { s with cache := {} }
           let g ← Same.heldOnce (← Same.withVariables g)
           g.withContext do
+            if ← Same.closeByNumbers g then return
             let (l, r) ← Same.sides g
             Same.walk (← Same.change g (← Same.unfoldCalled d l) { expr := r }))
         fun e => throwError "svm_same: in the proof of {n}: {e.toMessageData}"
