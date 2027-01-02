@@ -681,7 +681,7 @@ def closeByNumbers (g : MVarId) (new : Option FVarId := none) : SameM Bool := g.
     if numbers.size == before then break
   if numbers.isEmpty then return false
   let written (e : Expr) : Expr :=
-    if e.hasAnyFVar numbers.contains then
+    if mentions numbers.contains e then
       e.replace fun s => match s with
         | .fvar x => numbers[x]?.map (·.1)
         | _ => none
@@ -693,7 +693,7 @@ def closeByNumbers (g : MVarId) (new : Option FVarId := none) : SameM Bool := g.
     | some new =>
       let t ← instantiateMVars (← new.getType)
       if (wordIsNumber? t).isSome || (numberIsWord? t).isSome || (t.eq?.any fun (_, a, b) => a.isFVar && b.isFVar) then
-        pure (hyps.filter fun (t, _) => t.hasAnyFVar numbers.contains)
+        pure (hyps.filter fun (t, _) => mentions numbers.contains t)
       else pure #[(t, .fvar new)]
   -- What a hypothesis would have to say, with that hypothesis.
   let mut wanted : Std.HashMap Expr (Expr × Expr) := {}
