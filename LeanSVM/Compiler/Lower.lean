@@ -17,6 +17,7 @@ import Lean.Compiler.LCNF.PhaseExt
 import LeanSVM.Runtime
 import LeanSVM.Rodata
 import LeanSVM.Compiler.IR
+import LeanSVM.Compiler.RodataSerialize
 import LeanSVM.Compiler.ReplacedCode
 import LeanSVM.Compiler.Validate
 import Std.Data.HashMap
@@ -412,12 +413,6 @@ def rodataResolveTable (env : Environment) (sz : SBPF.MemSize) : Nat â†’ Name â†
           | .ok xs => .ok xs
           | .error e => .error s!"table constant `{n}`: {e}"
     | _ => .error s!"table constant `{n}` is not a plain definition"
-
-/-- Little-endian image of table elements (each `< 2 ^ (8 * stride)`), by explicit shifts. -/
-def rodataSerialize (sz : SBPF.MemSize) (xs : List Nat) : ByteArray :=
-  xs.foldl (fun acc x =>
-    (List.range (rodataStride sz)).foldl (fun a k => a.push (UInt8.ofNat ((x >>> (8 * k)) % 256))) acc)
-    ByteArray.empty
 
 /-- True iff `declName` is a 0-argument constant whose declared type is a `.rodata` table type
     (`ByteArray`, `Array UInt16`, `Array UInt32`, `Array UInt64`). -/
