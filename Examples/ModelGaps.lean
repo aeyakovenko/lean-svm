@@ -707,13 +707,15 @@ private def committed (tx : HarnessTx) (handler : Ptr → SolanaM Unit) : Bool :
   (executeAgaveTxnWithStatus tx.toChain tx.programId
     (fun input s => handler input { s with cpiHandler := tx.cpiHandler }) tx.toMetas tx.toSigners tx.ixData).2
 
-/-- And as an instruction of a message? `tx` is an `ownTx`; here its account signs too. -/
+/-- And as the first of two instructions, the second one of a program that changes nothing? Here the account of `tx`
+signs too. -/
 private def committedInMessage (tx : HarnessTx) (handler : Ptr → SolanaM Unit) : Bool :=
   let ix : CompiledIx := { programIdIdx := 2, acctIdxs := [0, 1], data := tx.ixData }
+  let other : CompiledIx := { programIdIdx := 1, acctIdxs := [0], data := tx.ixData }
   let msg : SolanaMessage :=
     { numRequiredSignatures := 1, numReadonlySigned := 0, numReadonlyUnsigned := 2,
-      accountKeys := [testPubkey 1, calleeId, program], instructions := [ix] }
-  (execCompiledIx program handler tx.cpiHandler (fun _ _ _ _ _ => none) msg tx.toChain ix).isSome
+      accountKeys := [testPubkey 1, calleeId, program], instructions := [ix, other] }
+  (execCompiledIxs program handler tx.cpiHandler (fun _ c _ _ _ => some c) msg tx.toChain msg.instructions).isSome
 
 -- #180, #209: what a program writes itself is checked when it makes a call and at the end of its instruction.
 #guard [committed, committedInMessage].all fun accepts =>
@@ -721,6 +723,24 @@ private def committedInMessage (tx : HarnessTx) (handler : Ptr → SolanaM Unit)
   !accepts (ownTx [0x12, 0x34]) disown &&
   accepts (ownTx [0, 0]) disown &&
   !accepts (ownTx [0x12, 0x34]) disownThenCall
+
+/-! ### Every instruction of a transaction is checked, not only the last -/
+
+/-- Gives its account one lamport, and takes it from nobody. -/
+def mintLamport (input : Ptr) : SolanaM Unit := do
+  let (account, _, _) ← Input.parse1 input
+  let lamports ← loadU64 account ABI.accLamportsOffset
+  storeU64 account ABI.accLamportsOffset (lamports + 1)
+
+/-- Writes the first data byte of its account, whoever owns it. -/
+def writeByte (input : Ptr) : SolanaM Unit := do
+  let (account, _, _) ← Input.parse1 input
+  storeU8 (AccountView.dataPtr account) 0 0xAA
+
+#guard [committed, committedInMessage].all fun accepts =>
+  !accepts (ownTx [0x12, 0x34]) mintLamport &&
+  !accepts (calleeTx 2 idle [0x12, 0x34]) writeByte &&
+  accepts (ownTx [0x12, 0x34]) writeByte
 
 /-! ### A call that resizes is recorded with the new length -/
 

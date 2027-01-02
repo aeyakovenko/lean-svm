@@ -205,11 +205,9 @@ private theorem runIxs_some {msg c c1 ix rest} (h : runIx msg c ix = some c1) :
 private theorem runIxs_none {msg c ix rest} (h : runIx msg c ix = none) :
     runIxs msg c (ix :: rest) = none := by rw [execCompiledIxs, h]
 private theorem runIx_close_eq (ixs : List CompiledIx) (c : Chain) :
-    runIx (mkTestMsg ixs) c ixClose = match receiptCloseEntry ACC_MEM_LO
-        (serializeTxWithCpi c closeMetas [aliceKey] closeData closePid defaultCpiHandler) with
-      | .ok () sPost =>
-        if EndAccepted c closeMetas [aliceKey] closePid sPost then some (commitIx c closeMetas [aliceKey] sPost) else none
-      | .err _ _ => none := by
+    runIx (mkTestMsg ixs) c ixClose = (runAgaveIx c closePid receiptCloseEntry closeMetas [aliceKey]
+      { serializeAgaveTx c closeMetas [aliceKey] closeData closePid with cpiHandler := defaultCpiHandler }).map
+      (commitIx c closeMetas [aliceKey]) := by
   unfold execCompiledIx
   dsimp only [mkTestMsg, ixProgramId, toTxAccMetas, msgSigners, ixClose, SolanaMessage.isWritableIndex,
     List.getD, List.getElem?_cons_zero, List.getElem?_cons_succ, List.take, List.map, Option.getD]
@@ -246,41 +244,40 @@ private theorem testCrypto : Ed25519CryptoAssumptions verifySigTest testOffCurve
 private theorem initChain_live : LiveChain initChain :=
   fun _ _ hGet => (initChain_cases hGet).elim (fun h => h ▸ by decide) (fun h => h ▸ by decide)
 deriving instance DecidableEq for ChainAcct
-/-- What a run left in the two account slots. -/
-private def slots : SvmStep Unit → Option (ChainAcct × ChainAcct)
-  | .ok _ post =>
-    let specs := txAccSpecs initChain closeMetas [aliceKey]
-    some (readChainAcctFromSlot post receiptKey (accPtr ACC_MEM_LO specs 0) false,
-      readChainAcctFromSlot post aliceKey (accPtr ACC_MEM_LO specs 1) false)
-  | .err _ _ => none
-private theorem close_slots : slots (receiptCloseEntry ACC_MEM_LO
-    (serializeTxWithCpi initChain closeMetas [aliceKey] closeData closePid defaultCpiHandler)) =
-      some (midReceiptAcct, midAliceAcct) := by
+/-- The two account slots of an end state. -/
+private def slots (post : SvmState) : ChainAcct × ChainAcct :=
+  let specs := txAccSpecs initChain closeMetas [aliceKey]
+  (readChainAcctFromSlot post receiptKey (accPtr ACC_MEM_LO specs 0) false,
+    readChainAcctFromSlot post aliceKey (accPtr ACC_MEM_LO specs 1) false)
+private theorem close_slots : (match receiptCloseEntry ACC_MEM_LO
+      (serializeTxWithCpi initChain closeMetas [aliceKey] closeData closePid defaultCpiHandler) with
+    | .ok _ post => some (slots post)
+    | .err _ _ => none) = some (midReceiptAcct, midAliceAcct) := by
   decide +kernel
 private theorem close_accepted : acceptedAfter initChain closeMetas [aliceKey] closePid (receiptCloseEntry ACC_MEM_LO
     (serializeTxWithCpi initChain closeMetas [aliceKey] closeData closePid defaultCpiHandler)) = true := by
   decide +kernel
+private theorem close_checked : (runAgaveIx initChain closePid receiptCloseEntry closeMetas [aliceKey]
+    { serializeAgaveTx initChain closeMetas [aliceKey] closeData closePid with cpiHandler := defaultCpiHandler }).map
+      slots = some (midReceiptAcct, midAliceAcct) := by
+  decide +kernel
+private theorem close_commits {post : SvmState} (left : slots post = (midReceiptAcct, midAliceAcct)) :
+    commitIx initChain closeMetas [aliceKey] post = midChain := by
+  obtain ⟨receipt, alice⟩ := Prod.mk.inj left
+  have accts : ∀ k, (commitIx initChain closeMetas [aliceKey] post).accts k = midChain.accts k := fun k => by
+    change (if k == aliceKey then some (readChainAcctFromSlot post aliceKey _ false) else
+      if k == receiptKey then some (readChainAcctFromSlot post receiptKey _ false) else initChain.accts k) = _
+    rw [receipt, alice]
+    exact upd2_swap (a := initReceiptAcct) (b := initAliceAcct) (a' := midReceiptAcct) (b' := midAliceAcct)
+      rfl rfl alice_ne_receipt k
+  dsimp only [commitIx, midChain, mkTwoChain]
+  congr 1
+  exact funext accts
 private theorem receiptClose_exec_step (ixs : List CompiledIx) :
     runIx (mkTestMsg ixs) initChain ixClose = some midChain := by
-  rw [runIx_close_eq]
-  have left := close_slots
-  have accepted := close_accepted
-  generalize receiptCloseEntry ACC_MEM_LO
-    (serializeTxWithCpi initChain closeMetas [aliceKey] closeData closePid defaultCpiHandler) = result at left accepted ⊢
-  cases result with
-  | err _ _ => cases left
-  | ok _ post =>
-    obtain ⟨receipt, alice⟩ := Prod.mk.inj (Option.some.inj left)
-    have accts : ∀ k, (commitIx initChain closeMetas [aliceKey] post).accts k = midChain.accts k := fun k => by
-      change (if k == aliceKey then some (readChainAcctFromSlot post aliceKey _ false) else
-        if k == receiptKey then some (readChainAcctFromSlot post receiptKey _ false) else initChain.accts k) = _
-      rw [receipt, alice]
-      exact upd2_swap (a := initReceiptAcct) (b := initAliceAcct) (a' := midReceiptAcct) (b' := midAliceAcct)
-        rfl rfl alice_ne_receipt k
-    refine (ite_eq_left (EndAccepted.of_step accepted rfl)).trans (congrArg some ?_)
-    dsimp only [commitIx, midChain, mkTwoChain]
-    congr 1
-    exact funext accts
+  obtain ⟨post, ran, left⟩ := Option.map_eq_some_iff.mp close_checked
+  rw [runIx_close_eq, ran]
+  exact congrArg some (close_commits left)
 private theorem transfer_exec_step (ixs : List CompiledIx) :
     runIx (mkTestMsg ixs) midChain ixTransfer = some revivedChain := by
   have hPid : ixProgramId (mkTestMsg ixs) ixTransfer = Pubkey.zero := rfl
@@ -359,17 +356,15 @@ private def testDeployment : Deployment where
   userSigns := fun k => k = aliceKey
   pdaSigns := fun _ => False
 private theorem close_step : ∃ entry, EntryStep testDeployment initChain entry midChain := by
-  have one := receiptClose_exec_step []
-  rw [runIx_close_eq] at one
+  have left := close_slots
   cases run : receiptCloseEntry ACC_MEM_LO
       (serializeTxWithCpi initChain closeMetas [aliceKey] closeData closePid defaultCpiHandler) with
-  | err _ _ => simp [run] at one
+  | err _ _ => simp [run] at left
   | ok u post =>
     cases u
-    rw [run] at one
+    rw [run] at left
     have accepted : EndAccepted initChain closeMetas [aliceKey] closePid post := .of_step close_accepted run
-    rw [← show commitIx initChain closeMetas [aliceKey] post = midChain from
-      Option.some.inj ((ite_eq_left accepted).symm.trans one)]
+    rw [← close_commits (Option.some.inj left)]
     refine ⟨_, .ours (linked := []) (returns := fun _ _ => none)
       (defaultCpiHandler_satisfies_cpiPolicyNested closePid) (fun k hk => ?_) (by
         unfold AgaveTxBounds
@@ -458,6 +453,11 @@ theorem second_close_errors :
     errorOf (receiptCloseEntry ACC_MEM_LO (serializeTxWithCpi revivedChain closeMetas [aliceKey]
       closeData closePid defaultCpiHandler)) = some Err.illegalOwner := by
   decide +kernel
+private theorem second_close_refused : ([midChain, revivedChain].all fun c =>
+    (runAgaveIx c closePid receiptCloseEntry closeMetas [aliceKey]
+      { serializeAgaveTx c closeMetas [aliceKey] closeData closePid with
+        cpiHandler := defaultCpiHandler }).isNone) = true := by
+  decide +kernel
 /-- **Witness 4**: the program does not accept the closed record again. `[close, close]` and `[close, transfer, close]`
     are rejected and rolled back. -/
 theorem closed_record_not_accepted_again :
@@ -473,23 +473,16 @@ theorem closed_record_not_accepted_again :
       cases failed
   have hRejMid := refused second_close_errors.1
   have hRejRev := refused second_close_errors.2
-  have hExecNone : ∀ ixs c, (∀ post, receiptCloseEntry ACC_MEM_LO (serializeTxWithCpi c closeMetas [aliceKey]
-      closeData closePid defaultCpiHandler) ≠ .ok () post) → runIx (mkTestMsg ixs) c ixClose = none := by
-    intro ixs c hRej
-    rw [runIx_close_eq]
-    cases hRun : receiptCloseEntry ACC_MEM_LO
-        (serializeTxWithCpi c closeMetas [aliceKey] closeData closePid defaultCpiHandler) with
-    | err _ _ => rfl
-    | ok u post =>
-      cases u
-      exact absurd hRun (hRej post)
+  have none_of : ∀ ixs, ∀ c ∈ [midChain, revivedChain], runIx (mkTestMsg ixs) c ixClose = none := fun ixs c listed => by
+    rw [runIx_close_eq, Option.isNone_iff_eq_none.mp (List.all_eq_true.mp second_close_refused c listed)]
+    rfl
   exact ⟨hRejMid, hRejRev,
     by unfold execMultiIxTx
        rw [show (mkTestMsg [ixClose, ixClose]).instructions = [ixClose, ixClose] from rfl,
-         runIxs_some (receiptClose_exec_step _), runIxs_none (hExecNone _ midChain hRejMid)],
+         runIxs_some (receiptClose_exec_step _), runIxs_none (none_of _ midChain (by simp))],
     by unfold execMultiIxTx
        rw [show (mkTestMsg [ixClose, ixTransfer, ixClose]).instructions = [ixClose, ixTransfer, ixClose] from rfl,
          runIxs_some (receiptClose_exec_step _), runIxs_some (transfer_exec_step _),
-         runIxs_none (hExecNone _ revivedChain hRejRev)]⟩
+         runIxs_none (none_of _ revivedChain (by simp))]⟩
 end LeanSVM.Svm.CloseRevivalTest
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Svm.CloseRevivalTest."

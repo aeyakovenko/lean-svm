@@ -42,20 +42,24 @@ def agavePostCheck (sPre sPost : SvmState) (progId : Pubkey)
   cpiGrowthFinal (cpiOrigLen sPre.callerSlots) sPost.mem slots &&
   (sumSlotLamports sPost.mem slots == sumSlotLamports sPre.mem slots)
 
+/-- Runs one instruction from `sPre`, and returns the state it leaves if it succeeds and Solana accepts its changes at
+    the end: `agavePostCheck` and `EndAccepted`. `sPre` is `serializeAgaveTx`, with any handler for the calls. -/
+def runAgaveIx (c : Chain) (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit)
+    (metas : List TxAccMeta) (signers : List Pubkey) (sPre : SvmState) : Option SvmState :=
+  match entrypoint ACC_MEM_LO sPre with
+  | .ok () sPost =>
+    if agavePostCheck sPre sPost progId (agaveSlotSpecs c metas signers) &&
+        decide (EndAccepted c metas signers progId sPost) then some sPost else none
+  | .err _ _ => none
+
 /-- Execute one Solana transaction with Agave top-level enforcement, returning `(postChain, ok)`.
     Any read-only write, illegal direct foreign-account write/debit, lamport imbalance, or change of an owner or a
     length that Solana does not allow (`EndAccepted`) rolls back atomically to `(c, false)`. -/
 def executeAgaveTxnWithStatus (c : Chain) (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit)
     (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray) : Chain × Bool :=
-  let sPre := serializeAgaveTx c metas signers ix progId
-  let slots := agaveSlotSpecs c metas signers
-  match entrypoint ACC_MEM_LO sPre with
-  | .ok () sPost =>
-    if agavePostCheck sPre sPost progId slots && decide (EndAccepted c metas signers progId sPost) then
-      (commitTx c metas signers sPost, true)
-    else
-      (c, false)
-  | .err _ _ => (c, false)
+  match runAgaveIx c progId entrypoint metas signers (serializeAgaveTx c metas signers ix progId) with
+  | some sPost => (commitTx c metas signers sPost, true)
+  | none => (c, false)
 
 /-- Execute one Solana transaction with Agave top-level enforcement, returning the post `Chain`. -/
 def executeAgaveTxn (c : Chain) (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit)
@@ -70,12 +74,7 @@ theorem executeAgaveTxnWithStatus_reject_of_check_false
     (hFail : agavePostCheck (serializeAgaveTx c metas signers ix progId) sPost progId
       (agaveSlotSpecs c metas signers) = false) :
     executeAgaveTxnWithStatus c progId entrypoint metas signers ix = (c, false) := by
-  unfold executeAgaveTxnWithStatus
-  dsimp only
-  rw [hRun]
-  dsimp only
-  rw [hFail]
-  rfl
+  simp only [executeAgaveTxnWithStatus, runAgaveIx, hRun, hFail, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
 
 /-- `serializeAgaveTx` inherits `serializeTx_valid_input` directly (same `mem`). -/
 theorem serializeAgaveTx_valid_input
@@ -103,8 +102,7 @@ theorem executeAgaveTxn_preserves {progId : Pubkey} {entrypoint : Ptr → Solana
       EndAccepted c metas signers progId sPost →
       Inv (commitTx c metas signers sPost)) :
     Inv (executeAgaveTxn c progId entrypoint metas signers ix) := by
-  unfold executeAgaveTxn executeAgaveTxnWithStatus
-  dsimp only
+  unfold executeAgaveTxn executeAgaveTxnWithStatus runAgaveIx
   cases h : entrypoint ACC_MEM_LO (serializeAgaveTx c metas signers ix progId) with
   | err _ _ => exact hInv
   | ok u sPost =>

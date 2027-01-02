@@ -251,6 +251,19 @@ fn an_owner_change_needs_all_data_zero() {
 }
 
 #[test]
+fn a_program_makes_no_lamports_and_writes_no_account_of_another() {
+    assert_eq!(
+        on_account("mintLamport", "idle", PROGRAM, vec![0x12, 0x34]),
+        Err(InstructionError::UnbalancedInstruction)
+    );
+    assert_eq!(
+        on_account("writeByte", "idle", CALLEE, vec![0x12, 0x34]),
+        Err(InstructionError::ExternalAccountDataModified)
+    );
+    assert_eq!(on_account("writeByte", "idle", PROGRAM, vec![0x12, 0x34]), Ok(2));
+}
+
+#[test]
 fn a_nested_call_gives_an_account_to_a_third_program() {
     let program = Address::new_from_array([9; 32]);
     let callee = Address::new_from_array([8; 32]);

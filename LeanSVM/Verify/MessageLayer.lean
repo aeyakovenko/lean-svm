@@ -4,7 +4,7 @@
   `AgaveExternalIxStep`: what an instruction of another program may do.
 -/
 import LeanSVM.Verify.ChainExt
-import LeanSVM.Verify.EndAccepted
+import LeanSVM.Verify.AgaveTxn
 import LeanSVM.Verify.TokenRule
 
 namespace LeanSVM.Verify
@@ -318,10 +318,10 @@ structure AgaveExternalIxStep (extProgId : Pubkey) (isOffCurve : IsOffCurvePda)
 
 /-! ### 4. Atomic execution of a transaction of several instructions -/
 
-/-- Execute one compiled instruction `ix` of `msg` on `c` inside a transaction (`none`
-    on failure, and if the program changed an owner or a length as Solana does not allow: `EndAccepted`). Writable
-    accounts are written back with `commitIx`. As in Agave's `TransactionContext`, accounts with
-    0 lamports are not removed here but once at the end, by `execMultiIxTx` with `reapZeroLamportAccounts`. -/
+/-- Execute one compiled instruction `ix` of `msg` on `c` inside a transaction (`none` on failure). The program's own
+    instruction runs with `runAgaveIx`, as in `executeAgaveTxn`, so what Solana refuses at the end of an instruction
+    fails here too. Writable accounts are written back with `commitIx`. As in Agave's `TransactionContext`, accounts
+    with 0 lamports are not removed here but once at the end, by `execMultiIxTx` with `reapZeroLamportAccounts`. -/
 def execCompiledIx (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit)
     (hCpi : VerifyCpiHandler)
     (extExec : Pubkey → Chain → List TxAccMeta → List Pubkey → ByteArray → Option Chain)
@@ -330,9 +330,8 @@ def execCompiledIx (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit)
   let metas := toTxAccMetas msg ix
   let signers := msgSigners msg
   if pid == progId then
-    match entrypoint ACC_MEM_LO (serializeTxWithCpi c metas signers ix.data progId hCpi) with
-    | .ok () sPost => if EndAccepted c metas signers progId sPost then some (commitIx c metas signers sPost) else none
-    | .err _ _     => none
+    (runAgaveIx c progId entrypoint metas signers
+      { serializeAgaveTx c metas signers ix.data progId with cpiHandler := hCpi }).map (commitIx c metas signers)
   else
     extExec pid c metas signers ix.data
 
@@ -340,12 +339,16 @@ def execCompiledIx (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit)
 theorem execCompiledIx_of_ok {progId : Pubkey} {entrypoint : Ptr → SolanaM Unit} {hCpi : VerifyCpiHandler}
     {extExec : Pubkey → Chain → List TxAccMeta → List Pubkey → ByteArray → Option Chain} {msg : SolanaMessage}
     {c : Chain} {ix : CompiledIx} {post : SvmState} (own : ixProgramId msg ix = progId)
-    (run : entrypoint ACC_MEM_LO (serializeTxWithCpi c (toTxAccMetas msg ix) (msgSigners msg) ix.data progId hCpi) =
-      .ok () post)
+    (run : entrypoint ACC_MEM_LO
+      { serializeAgaveTx c (toTxAccMetas msg ix) (msgSigners msg) ix.data progId with cpiHandler := hCpi } = .ok () post)
+    (checked : agavePostCheck
+      { serializeAgaveTx c (toTxAccMetas msg ix) (msgSigners msg) ix.data progId with cpiHandler := hCpi } post progId
+      (agaveSlotSpecs c (toTxAccMetas msg ix) (msgSigners msg)) = true)
     (accepted : EndAccepted c (toTxAccMetas msg ix) (msgSigners msg) progId post) :
     execCompiledIx progId entrypoint hCpi extExec msg c ix =
       some (commitIx c (toTxAccMetas msg ix) (msgSigners msg) post) := by
-  simp only [execCompiledIx, own, beq_self_eq_true, ↓reduceIte, run, accepted]
+  simp only [execCompiledIx, runAgaveIx, own, beq_self_eq_true, ↓reduceIte, run, checked, accepted, decide_true,
+    Bool.and_self, Option.map_some]
 
 /-- Sequential execution of compiled instructions inside a transaction, short-circuiting with `none`
     on any failure. Intermediate states retain 0-lamport accounts (none is removed inside the transaction). -/
@@ -637,7 +640,7 @@ theorem sanitizedTx_multiIx_witness :
     rw [hStep0]
     have second (c : Chain) : execCompiledIx demoProgId (fun _ => return ()) defaultCpiHandler extExec msg c ix1 =
         some (commitIx c [] [demoSenderKey] _) :=
-      execCompiledIx_of_ok rfl rfl fun _ listed => absurd listed List.not_mem_nil
+      execCompiledIx_of_ok rfl rfl rfl fun _ listed => absurd listed List.not_mem_nil
     dsimp only
     unfold execCompiledIxs
     rw [second]
@@ -658,6 +661,8 @@ theorem sanitizedTx_multiIx_witness :
     dsimp only
     have hPid1 : ixProgramId msg ix1 = demoProgId := rfl
     rw [hPid1]
-    simp only [beq_self_eq_true, ↓reduceIte, SolanaM.fail]
+    have failed (c : Chain) (sPre : SvmState) : runAgaveIx c demoProgId (fun _ => SolanaM.fail 1)
+        (toTxAccMetas msg ix1) (msgSigners msg) sPre = none := rfl
+    simp only [beq_self_eq_true, ↓reduceIte, failed, Option.map_none]
 
 end LeanSVM.Verify
