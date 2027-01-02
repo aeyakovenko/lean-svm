@@ -1,13 +1,42 @@
 import LeanSVM
 import LeanSVM.Verify
 
-/-! More steps after a `Query.branch` whose sides each end in a call: `certify` used to refuse it (lean-svm#244). -/
+/-! `Query.branch` followed by more steps, in the two shapes `certify` used to refuse (lean-svm#244). -/
 
 open LeanSVM LeanSVM.Input
 open LeanSVM.Verify (Query)
 open LeanSVM.Verify.Query
 
 namespace Examples.CertifyBranchShapes
+
+/-! The two sides read the returned value at different offsets. -/
+
+@[inline] def offsets : Query (Fin 1) 0 UInt64 := do
+  let k ← word 0 0
+  let v ← Query.branch (k == 0) (word 0 8) (word 0 16)
+  check (v > 0) 7
+  return v
+
+def offsetsEntry (input : Ptr) : SolanaM Unit := do
+  let (a0, ix, pid) ← Input.parse1 input
+  let v ← offsets.run (Cursor.fixed (fun _ => a0) ix pid)
+  log64 v 0 0 0 0
+
+/-! One side can fail: the compiler keeps the test of the tag. -/
+
+@[inline] def mayFail : Query (Fin 1) 0 UInt64 := do
+  let k ← word 0 0
+  let v ← Query.branch (k == 0) (word 0 8) (do
+    let w ← word 0 16
+    check (w > 1) 5
+    return w)
+  check (v > 0) 7
+  return v
+
+def mayFailEntry (input : Ptr) : SolanaM Unit := do
+  let (a0, ix, pid) ← Input.parse1 input
+  let v ← mayFail.run (Cursor.fixed (fun _ => a0) ix pid)
+  log64 v 0 0 0 0
 
 /-! Each side ends in a call of a `@[noinline]` helper: two helpers, then one helper with two arguments. -/
 
