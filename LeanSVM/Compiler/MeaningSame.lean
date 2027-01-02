@@ -646,6 +646,12 @@ def wordIsNumber? (t : Expr) : Option (FVarId × Expr) := do
   guard (k.isAppOf ``OfNat.ofNat)
   some (x, k)
 
+/-- The word and the number of an equation `number = word`. -/
+def numberIsWord? (t : Expr) : Option (FVarId × Expr) := do
+  let some (_, k, .fvar x) := t.eq? | none
+  guard (k.isAppOf ``OfNat.ofNat)
+  some (x, k)
+
 /-- Closes `g` if, once the words that the hypotheses set to numbers are those numbers, one of the hypotheses is the
 opposite of another or is wrong by itself: the path cannot happen, and nothing on it has to be proved. A word has a
 number also by an equation with a word that has one. With `new`, the hypothesis that has just come in, only what it can
@@ -662,6 +668,7 @@ def closeByNumbers (g : MVarId) (new : Option FVarId := none) : SameM Bool := g.
     hyps := hyps.push (t, d.toExpr)
     if let some (x, k) := wordIsNumber? t then numbers := numbers.insert x (k, d.toExpr)
     else if let some (_, .fvar x, .fvar y) := t.eq? then links := links.push (x, y, d.toExpr)
+    else if let some (x, k) := numberIsWord? t then numbers := numbers.insert x (k, ← mkEqSymm d.toExpr)
   repeat
     let before := numbers.size
     for (x, y, h) in links do
@@ -683,7 +690,7 @@ def closeByNumbers (g : MVarId) (new : Option FVarId := none) : SameM Bool := g.
     | none => pure hyps
     | some new =>
       let t ← instantiateMVars (← new.getType)
-      if (wordIsNumber? t).isSome || (t.eq?.any fun (_, a, b) => a.isFVar && b.isFVar) then
+      if (wordIsNumber? t).isSome || (numberIsWord? t).isSome || (t.eq?.any fun (_, a, b) => a.isFVar && b.isFVar) then
         pure (hyps.filter fun (t, _) => t.hasAnyFVar numbers.contains)
       else pure #[(t, .fvar new)]
   -- What a hypothesis would have to say, with that hypothesis.
