@@ -4656,6 +4656,10 @@ def mayBeSame (facts : Array Fact) (a b : Expr) : Bool := Id.run do
     if reached.size == before then break
   return y.toList.any reached.contains
 
+/-- The limit of one question of `byWords?`, as `withLimit` takes it. A "no" costs all there is, so this is small. A
+wrong "no" only loses a shortcut. -/
+def byWordsLimit : Nat := 10
+
 /-- Whether `c` holds, if a known condition says the same of the same numbers: `a ≤ x` is known, and `a ≤ 18` is asked
 where `x` is 18. Named values count by what they stand for. -/
 def byWords? (known : Array Fact) (c : Expr) : SameM (Option Fact) := do
@@ -4669,8 +4673,8 @@ def byWords? (known : Array Fact) (c : Expr) : SameM (Option Fact) := do
     r.mkEqTrans (← takeBranches known r.expr)
   let same? (a b : Expr) : SameM (Option Expr) := attempt? do
     -- A "no" under less than the whole limit can come from what was done before, and is not kept.
-    let short := (← heartbeatsLeft).any (· < 200 * 1000 * 1000)
-    withLimit 200 do
+    let short := (← heartbeatsLeft).any (· < byWordsLimit * 1000 * 1000)
+    withLimit byWordsLimit do
     let (ra, rb) := (← plain a, ← plain b)
     if loneVariable known ra.expr rb.expr || !mayBeSame known ra.expr rb.expr then return none
     let about := factsAbout known #[ra.expr, rb.expr]
@@ -4678,7 +4682,12 @@ def byWords? (known : Array Fact) (c : Expr) : SameM (Option Fact) := do
     let p? ← match (← get).equalWords[key]? with
       | some found => pure found
       | none =>
-        let found ← sameNumber? about ra.expr rb.expr
+        -- Running out of the limit is a "no" too, and is kept like one: else each later question pays it again.
+        let stopped := (← read).stopped
+        let found ← tryCatchRuntimeEx (sameNumber? about ra.expr rb.expr) fun e => do
+          unless e.isRuntime do throw e
+          noteStop stopped
+          return none
         unless short && found.isNone do
           modify fun s => { s with equalWords := s.equalWords.insert key found }
         pure found
@@ -4896,7 +4905,7 @@ def withDecided (j : Jump) : SameM Jump := j.goal.withContext do
       let settled ← if known.size == j.known.size then pure none else some <$> settle known j.source.expr
       -- Under less than the whole limit of `byWords?` a "no" is not to be kept. The room only gets smaller, so what is
       -- left now says it for all that was asked.
-      unless (← heartbeatsLeft).any (· < 200 * 1000 * 1000) do
+      unless (← heartbeatsLeft).any (· < byWordsLimit * 1000 * 1000) do
         modify fun s => { s with jumpDecided := s.jumpDecided.insert key (known, settled) }
       pure (known, settled)
   let some r := settled | return j
